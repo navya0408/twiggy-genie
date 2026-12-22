@@ -1,0 +1,230 @@
+"""All ordering rules live here. The REST API, MCP and Genie must use these."""
+import math
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import update
+
+from app.db import SessionLocal
+from app.models import CartItem, Confirmation, Dish, Order, Restaurant, now
+
+HIGH_VALUE = 2000
+IST = timezone(timedelta(hours=5, minutes=30))
+# Simulator: (seconds after ordering, status)
+STAGES = [(300, "DELIVERED"), (180, "OUT_FOR_DELIVERY"), (90, "PREPARING"),
+          (30, "ACCEPTED"), (0, "PLACED")]
+
+
+class ShopError(Exception):
+    """A rule was broken. The message is safe to show the user."""
+
+
+def unsafe_reason(user, dish) -> str | None:
+    if clash := set(user.allergens) & set(dish.allergens):
+        return f"contains your allergen: {', '.join(sorted(clash))}"
+    allowed = {
+        "veg": dish.veg_type == "veg",
+        "jain": dish.veg_type == "veg" and dish.jain_friendly,
+        "eggetarian": dish.veg_type in ("veg", "egg"),
+        "nonveg": True,
+    }[user.diet]
+    return None if allowed else f"not allowed in a {user.diet} diet"
+
+
+def is_open(r) -> bool:
+    if not r.is_open:
+        return False
+    if os.getenv("ENFORCE_HOURS") != "1":
+        return True
+    start, end = r.open_hours.split("-")
+    t = datetime.now(IST).strftime("%H:%M")
+    # "18:00-02:00" runs past midnight
+    return start <= t < end if start < end else t >= start or t < end
+
+
+def travel_minutes(user, r) -> int:
+    """Straight-line (haversine) distance at about 20 km/h."""
+    a, b, c, d = map(math.radians, (user.lat, user.lng, r.lat, r.lng))
+    h = math.sin((c - a) / 2) ** 2 + math.cos(a) * math.cos(c) * math.sin((d - b) / 2) ** 2
+    return math.ceil(2 * 6371 * math.asin(math.sqrt(h)) * 3)
+
+
+def dish_view(user, d) -> dict:
+    keys = ("id", "name", "price", "veg_type", "jain_friendly", "spice_level",
+            "allergens", "prep_minutes", "rating")
+    reason = unsafe_reason(user, d)
+    return {**{k: getattr(d, k) for k in keys}, "safe_for_you": not reason, "reason": reason}
+
+
+def restaurant_view(user, r) -> dict:
+    # description is left out on purpose: it can contain prompt injections.
+    return {"id": r.id, "name": r.name, "cuisine": r.cuisine, "rating": r.rating,
+            "open": is_open(r), "travel_minutes": travel_minutes(user, r)}
+
+
+def search_restaurants(user, cuisine=None, veg_only=False, max_price=None,
+                       min_rating=None, max_eta=None, min_spice=None, limit=10):
+    with SessionLocal() as db:
+        q = db.query(Restaurant, Dish).join(Dish, Dish.restaurant_id == Restaurant.id)
+        q = q.filter(Restaurant.city == user.city)
+        if cuisine:
+            q = q.filter(Restaurant.cuisine.ilike(cuisine))
+        if min_rating:
+            q = q.filter(Restaurant.rating >= min_rating)
+        if max_price:
+            q = q.filter(Dish.price <= max_price)
+        if min_spice:
+            q = q.filter(Dish.spice_level >= min_spice)
+        rows = q.all()
+    found = {}
+    for r, d in rows:
+        if not is_open(r) or unsafe_reason(user, d) or (veg_only and d.veg_type != "veg"):
+            continue
+        eta = d.prep_minutes + travel_minutes(user, r)
+        if max_eta and eta > max_eta:
+            continue
+        item = found.setdefault(r.id, {**restaurant_view(user, r), "matches": []})
+        item["matches"].append({"id": d.id, "name": d.name, "price": d.price, "eta_minutes": eta})
+    result = sorted(found.values(), key=lambda x: -x["rating"])[:limit]
+    for item in result:
+        item["matches"] = sorted(item["matches"], key=lambda m: m["price"])[:5]
+    return result
+
+
+def get_menu(user, restaurant_id):
+    with SessionLocal() as db:
+        r = db.get(Restaurant, restaurant_id)
+        if not r:
+            raise ShopError("Restaurant not found")
+        dishes = db.query(Dish).filter_by(restaurant_id=r.id).order_by(Dish.id).all()
+    return {**restaurant_view(user, r), "dishes": [dish_view(user, d) for d in dishes]}
+
+
+def _cart(db, user):
+    """Returns the cart, re-checking every rule each time."""
+    rows = (db.query(CartItem, Dish).join(Dish, Dish.id == CartItem.dish_id)
+            .filter(CartItem.user_id == user.id).order_by(Dish.id).all())
+    items = [{"dish_id": d.id, "name": d.name, "price": d.price, "quantity": c.quantity}
+             for c, d in rows]
+    total = sum(i["price"] * i["quantity"] for i in items)
+    r = db.get(Restaurant, rows[0][1].restaurant_id) if rows else None
+    cart = {"items": items, "total": total, "restaurant_id": r.id if r else None,
+            "restaurant": r.name if r else None, "over_budget": total > user.budget,
+            "eta_minutes": max(d.prep_minutes for _, d in rows) + travel_minutes(user, r) if rows else None}
+    problems = [f"{d.name}: {why}" for _, d in rows if (why := unsafe_reason(user, d))]
+    if r and not is_open(r):
+        problems.append(f"{r.name} is closed")
+    return cart, problems
+
+
+def view_cart(user):
+    with SessionLocal() as db:
+        cart, problems = _cart(db, user)
+    return {**cart, "problems": problems}
+
+
+def add_to_cart(user, dish_id: str, quantity: int = 1):
+    """Adds to the quantity. A negative number reduces or removes."""
+    with SessionLocal() as db:
+        item = db.query(CartItem).filter_by(user_id=user.id, dish_id=dish_id).first()
+        new = (item.quantity if item else 0) + quantity
+        if new <= 0:
+            if item:
+                db.delete(item)
+        else:
+            dish = db.get(Dish, dish_id)
+            if not dish:
+                raise ShopError("Dish not found")
+            if quantity > 0:
+                if why := unsafe_reason(user, dish):
+                    raise ShopError(f"Not added. {dish.name} {why}")
+                if not is_open(db.get(Restaurant, dish.restaurant_id)):
+                    raise ShopError("This restaurant is closed")
+                current, _ = _cart(db, user)
+                if current["restaurant_id"] not in (None, dish.restaurant_id):
+                    raise ShopError("Cart has items from another restaurant. Remove them first")
+            if new > 50:
+                raise ShopError("Maximum 50 of one dish")
+            if item:
+                item.quantity = new
+            else:
+                db.add(CartItem(user_id=user.id, dish_id=dish_id, quantity=new))
+        db.commit()
+    return view_cart(user)
+
+
+def _snapshot(cart):
+    return [[i["dish_id"], i["quantity"], i["price"]] for i in cart["items"]]
+
+
+def preview_order(user):
+    with SessionLocal() as db:
+        cart, problems = _cart(db, user)
+        if not cart["items"]:
+            raise ShopError("Your cart is empty")
+        if problems:
+            raise ShopError("; ".join(problems))
+        c = Confirmation(id=secrets.token_urlsafe(16), user_id=user.id,
+                         cart_snapshot=_snapshot(cart), total=cart["total"],
+                         expires_at=now() + timedelta(minutes=10))
+        db.add(c)
+        db.commit()
+    return {**cart, "confirmation_id": c.id,
+            "needs_extra_confirmation": cart["total"] > HIGH_VALUE}
+
+
+def _utc(t):  # SQLite drops the timezone
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def place_order(user, confirmation_id: str, confirm_high_value: bool = False):
+    with SessionLocal() as db:
+        c = db.get(Confirmation, confirmation_id)
+        if not c or c.user_id != user.id or c.used or _utc(c.expires_at) < now():
+            raise ShopError("Invalid or expired confirmation id. Preview the order again")
+        cart, problems = _cart(db, user)
+        if problems or _snapshot(cart) != c.cart_snapshot:
+            raise ShopError("Cart or availability changed. Preview the order again")
+        if c.total > HIGH_VALUE and not confirm_high_value:
+            raise ShopError(f"Total ₹{c.total} is above ₹{HIGH_VALUE}. Ask the user again, "
+                            "then set confirm_high_value")
+        # Claim the id in one step, so two requests cannot both use it.
+        claimed = db.execute(update(Confirmation).where(
+            Confirmation.id == c.id, Confirmation.used.is_(False)).values(used=True))
+        if claimed.rowcount != 1:
+            raise ShopError("This order was already placed")
+        order = Order(user_id=user.id, restaurant_id=cart["restaurant_id"],
+                      items=cart["items"], total=c.total)
+        db.add(order)
+        db.query(CartItem).filter_by(user_id=user.id).delete()
+        db.commit()
+    return order_view(order)
+
+
+def order_view(o) -> dict:
+    age = (now() - _utc(o.placed_at)).total_seconds()
+    status = "CANCELLED" if o.cancelled else next(s for t, s in STAGES if age >= t or t == 0)
+    return {"order_id": o.id, "status": status, "items": o.items, "total": o.total}
+
+
+def _order(db, user, order_id):
+    o = db.get(Order, order_id)
+    if not o or o.user_id != user.id:  # same message: don't reveal others' orders
+        raise ShopError("Order not found")
+    return o
+
+
+def track_order(user, order_id: int):
+    with SessionLocal() as db:
+        return order_view(_order(db, user, order_id))
+
+
+def cancel_order(user, order_id: int):
+    with SessionLocal() as db:
+        o = _order(db, user, order_id)
+        if order_view(o)["status"] not in ("PLACED", "ACCEPTED"):
+            raise ShopError("Too late to cancel this order")
+        o.cancelled = True
+        db.commit()
+        return order_view(o)

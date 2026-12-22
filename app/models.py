@@ -1,0 +1,85 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, ForeignKey, UniqueConstraint, DateTime
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(unique=True)
+    password_hash: Mapped[str]
+    diet: Mapped[str]  # veg | jain | eggetarian | nonveg
+    allergens: Mapped[list] = mapped_column(JSON, default=list)
+    budget: Mapped[int] = mapped_column(default=500)
+    city: Mapped[str]
+    address: Mapped[str] = mapped_column(default="")
+    lat: Mapped[float | None]
+    lng: Mapped[float | None]
+
+
+class Restaurant(Base):
+    __tablename__ = "restaurants"
+    id: Mapped[str] = mapped_column(primary_key=True)  # R001, kept from dataset
+    name: Mapped[str]
+    city: Mapped[str] = mapped_column(index=True)
+    cuisine: Mapped[str]
+    description: Mapped[str]  # UNTRUSTED: may contain prompt injections
+    lat: Mapped[float]
+    lng: Mapped[float]
+    rating: Mapped[float]
+    open_hours: Mapped[str]
+    is_open: Mapped[bool]
+    price_band: Mapped[int]
+
+
+class Dish(Base):
+    __tablename__ = "dishes"
+    id: Mapped[str] = mapped_column(primary_key=True)  # D0001
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"), index=True)
+    name: Mapped[str]
+    veg_type: Mapped[str]  # veg | egg | nonveg
+    jain_friendly: Mapped[bool]
+    spice_level: Mapped[int]
+    allergens: Mapped[list] = mapped_column(JSON)
+    price: Mapped[int]
+    prep_minutes: Mapped[int]
+    rating: Mapped[float]
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (UniqueConstraint("user_id", "dish_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id"))
+    quantity: Mapped[int]
+
+
+class Confirmation(Base):
+    """Created by preview_order; place_order needs one that is valid and unused."""
+    __tablename__ = "confirmations"
+    id: Mapped[str] = mapped_column(primary_key=True)  # random string
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    cart_snapshot: Mapped[list] = mapped_column(JSON)  # cart must not have changed
+    total: Mapped[int]
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used: Mapped[bool] = mapped_column(default=False)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"))
+    items: Mapped[list] = mapped_column(JSON)  # names and prices at order time
+    total: Mapped[int]
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    cancelled: Mapped[bool] = mapped_column(default=False)
+    # Status (PLACED ... DELIVERED) is calculated from placed_at, not stored.
