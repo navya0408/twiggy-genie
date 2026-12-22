@@ -83,3 +83,12 @@ class Order(Base):
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     cancelled: Mapped[bool] = mapped_column(default=False)
     # Status (PLACED ... DELIVERED) is calculated from placed_at, not stored.
+
+
+class Chat(Base):
+    """One conversation per user."""
+    __tablename__ = "chats"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    messages: Mapped[list] = mapped_column(JSON, default=list)
+    # Set while waiting for "yes": {"id", "total", "asked_twice"}
+    pending: Mapped[dict | None] = mapped_column(JSON)

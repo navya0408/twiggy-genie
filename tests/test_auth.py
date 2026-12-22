@@ -1,10 +1,3 @@
-import os
-import tempfile
-
-# Set before importing the app, so tests never touch the real database.
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
-os.environ["JWT_SECRET"] = "test-secret-that-is-long-enough-123456"
-
 from fastapi.testclient import TestClient
 
 from app.main import app
