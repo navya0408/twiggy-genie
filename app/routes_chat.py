@@ -1,4 +1,9 @@
+import asyncio
+import json
+import logging
+
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
@@ -18,6 +23,45 @@ class Message(BaseModel):
 async def chat(body: Message, request: Request, user: User = Depends(current_user),
                creds: HTTPAuthorizationCredentials = Depends(bearer)):
     return await run_turn(request.app, user, creds.credentials, body.message)
+
+
+def event(name, data):
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+
+class LiveTrace(list):
+    """A list that also announces each tool call as it happens."""
+    def __init__(self, queue):
+        super().__init__()
+        self.queue = queue
+
+    def append(self, item):
+        super().append(item)
+        self.queue.put_nowait(event("tool", item))
+
+
+@router.post("/stream")
+async def stream(body: Message, request: Request, user: User = Depends(current_user),
+                 creds: HTTPAuthorizationCredentials = Depends(bearer)):
+    queue = asyncio.Queue()
+
+    async def work():
+        try:
+            result = await run_turn(request.app, user, creds.credentials, body.message, LiveTrace(queue))
+            queue.put_nowait(event("reply", result))
+        except Exception:
+            logging.exception("chat failed")
+            queue.put_nowait(event("reply", {"reply": "Something went wrong. Please try again."}))
+        finally:
+            queue.put_nowait(None)
+
+    async def events():
+        task = asyncio.create_task(work())
+        while (item := await queue.get()) is not None:
+            yield item
+        await task
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @router.post("/reset")

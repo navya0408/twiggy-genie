@@ -60,3 +60,34 @@ def test_side_question_keeps_order_pending(monkeypatch, server_url):
     say("add T-A")
     assert say("is chaat available")["awaiting_confirmation"]
     assert "placed" in say("yes")["reply"]
+
+
+def test_cuisine_shows_options_and_number_adds(monkeypatch, server_url):
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+
+    async def no_llm(messages, tools):
+        raise AssertionError("browsing a cuisine must not need the LLM")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m},
+                                headers=auth(token), timeout=30).json()
+    first = say("indiaan")  # typo on purpose
+    assert "options" in first["reply"] and not first["awaiting_confirmation"]
+    assert "add_to_cart" not in [t["tool"] for t in first["trace"]]
+    assert say("1")["awaiting_confirmation"]
+
+
+def test_only_bare_categories_are_browsing():
+    assert agent.cuisine_only("South Indian tiffins") == "South Indian"
+    assert agent.cuisine_only("show me some sweets") == "Desserts"
+    for specific in ["chicken biryani for two", "a dessert under 150",
+                     "chinese food, I am allergic to soy", "egg fried rice please"]:
+        assert agent.cuisine_only(specific) is None
+
+
+def test_picking_several_numbers():
+    assert agent.picked_numbers("add item 1 and 5", 5) == [1, 5]
+    assert agent.picked_numbers("2", 5) == [2]
+    assert agent.picked_numbers("1, 3 please", 5) == [1, 3]
+    assert agent.picked_numbers("10 paneer biryanis", 5) == []

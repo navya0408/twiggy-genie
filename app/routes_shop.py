@@ -1,4 +1,8 @@
+import asyncio
+import json
+
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import services
@@ -54,6 +58,22 @@ def place(body: PlaceOrder, user: User = Depends(current_user)):
 @router.get("/orders/{order_id}")
 def track(order_id: int, user: User = Depends(current_user)):
     return services.track_order(user, order_id)
+
+
+@router.get("/orders/{order_id}/stream")
+async def live_status(order_id: int, user: User = Depends(current_user)):
+    services.track_order(user, order_id)  # fail early if it is not this user's order
+
+    async def events():
+        last = None
+        while last not in ("DELIVERED", "CANCELLED"):
+            order = await asyncio.to_thread(services.track_order, user, order_id)
+            if order["status"] != last:
+                last = order["status"]
+                yield f"event: status\ndata: {json.dumps(order)}\n\n"
+            await asyncio.sleep(10)
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @router.post("/orders/{order_id}/cancel")

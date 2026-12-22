@@ -92,6 +92,11 @@ def search_restaurants(user, cuisine=None, veg_only=False, max_price=None,
     return result
 
 
+def cuisines() -> list[str]:
+    with SessionLocal() as db:
+        return [c for (c,) in db.query(Restaurant.cuisine).distinct()]
+
+
 def get_menu(user, restaurant_id):
     with SessionLocal() as db:
         r = db.get(Restaurant, restaurant_id)

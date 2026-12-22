@@ -1,8 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app.auth import user_from_token
@@ -65,3 +67,8 @@ def shop_error(request, exc):
 def health():
     # Deliberately no database query, so Neon can sleep.
     return {"status": "ok"}
+
+
+# Must stay last: serves the built React app for every other path.
+if Path("static").is_dir():
+    app.mount("/", StaticFiles(directory="static", html=True))
