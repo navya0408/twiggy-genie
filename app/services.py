@@ -267,6 +267,22 @@ def list_orders(user, limit=10):
         return [order_view(o) for o in rows]
 
 
+def usual_order(user, restaurant_words=""):
+    """The restaurant and items this user has ordered most often (newest wins a tie)."""
+    with SessionLocal() as db:
+        rows = (db.query(Order, Restaurant).join(Restaurant, Restaurant.id == Order.restaurant_id)
+                .filter(Order.user_id == user.id, Order.cancelled.is_(False))
+                .order_by(Order.id.desc()).all())
+    seen = {}
+    for order, r in rows:
+        if any(w not in r.name.lower() for w in restaurant_words.lower().split()):
+            continue
+        key = (r.id, tuple(sorted((i["dish_id"], i["quantity"]) for i in order.items)))
+        entry = seen.setdefault(key, {"restaurant": r.name, "items": order.items, "times": 0})
+        entry["times"] += 1
+    return max(seen.values(), key=lambda e: e["times"]) if seen else None
+
+
 def cancel_order(user, order_id: int):
     with SessionLocal() as db:
         o = _order(db, user, order_id)

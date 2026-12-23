@@ -181,6 +181,42 @@ async def follow_up(mcp, chat, trace, user, message):
            f"(spice {best['spice_level']}).\n{reply}"
 
 
+# "your usual from Meghana's?": preference memory from past orders.
+USUAL = re.compile(r"\b(?:usual|same as (?:last time|before)|order again|reorder)\b"
+                   r"(?:.*?\bfrom (?P<place>[\w ]+?)(?:'s)?[?.! ]*$)?", re.I)
+GREETING = re.compile(r"(hi|hello|hey|i am hungry|i'm hungry|hungry)[.! ]*", re.I)
+
+
+# "order", "order the above one", "that one": accepting an offer in other words.
+TAKE = re.compile(r"(?:(?:order|add|take)(?: (?:it|that|this|that one|the above(?: one)?))?|"
+                  r"that one|the above(?: one)?)(?: please)?[.! ]*", re.I)
+
+
+def offer_usual(user, place=""):
+    """Returns (question, items to remember), or (None, None) without history."""
+    usual = services.usual_order(user, place)
+    if not usual:
+        return None, None
+    names = ", ".join(f"{i['quantity']} x {i['name']}" for i in usual["items"])
+    items = [{"dish_id": i["dish_id"], "quantity": i["quantity"]} for i in usual["items"]]
+    return f"Your usual from {usual['restaurant']}: {names}? (yes/no)", items
+
+
+async def add_usual(mcp, chat, trace, user, items):
+    """Puts the usual in the cart. Ordering still needs its own yes."""
+    if services.view_cart(user)["items"]:
+        return "Your cart already has items. Say 'clear cart' first, then ask for your usual."
+    for item in items:  # every safety rule runs again
+        data, error = await call(mcp, trace, "add_to_cart", item)
+        if not data:
+            return error
+    preview, error = await call(mcp, trace, "preview_order", {})
+    if not preview:
+        return error
+    chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
+    return summary(preview, preview["total"])
+
+
 def is_vague(message):
     words = re.findall(r"[a-z]+|\d+", message.lower())
     return bool(words) and set(words) <= VAGUE
@@ -401,7 +437,21 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 numbers = picked_numbers(message, len(offered))
                 followed = await follow_up(mcp, chat, trace, user, message)
                 old = chat.messages[-1].get("swap") if chat.messages else None
-                if followed:
+                usual = chat.messages[-1].get("usual") if chat.messages else None
+                asked = USUAL.search(message)
+                greeting = GREETING.fullmatch(message) and not chat.pending
+                question, items = (offer_usual(user, (asked and asked["place"]) or "")
+                                   if asked or greeting else (None, None))
+                if usual and (YES.fullmatch(message) or TAKE.fullmatch(message)):
+                    reply = await add_usual(mcp, chat, trace, user, usual)
+                elif usual and NO.fullmatch(message):
+                    reply = "No problem. What would you like instead?"
+                elif question:
+                    chat.pending = None
+                    reply, extra = question, {"usual": items}
+                elif asked:
+                    reply = "I don't know your usual yet. What would you like?"
+                elif followed:
                     reply = followed
                 elif old and len(numbers) == 1 and not message.lower().startswith("add"):
                     chat.pending = None
@@ -416,7 +466,8 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     reply, options = await show_options(mcp, user, trace, cuisine, seen)
                     if chat.pending:
                         reply += f"\n(Your earlier cart is still waiting: yes orders it, ₹{chat.pending['total']}.)"
-                elif chat.pending and (YES.fullmatch(message) or NO.fullmatch(message)):
+                elif chat.pending and (YES.fullmatch(message) or NO.fullmatch(message)
+                                       or TAKE.fullmatch(message)):
                     reply = await confirm(mcp, chat, trace, message)
                 else:
                     had_pending = bool(chat.pending)
@@ -431,7 +482,7 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
         reply = f"Noted, I will avoid: {', '.join(sorted(mentioned))}.\n{reply}"
     chat.messages = [*chat.messages, {"role": "user", "content": message},
                      {"role": "assistant", "content": reply, "options": options,
-                      **({"swap": extra["swap"]} if "swap" in extra else {})}][-20:]
+                      **{k: extra[k] for k in ("swap", "usual") if k in extra}}][-20:]
     with SessionLocal() as db:
         db.merge(chat)
         db.commit()

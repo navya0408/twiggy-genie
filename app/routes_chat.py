@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -51,6 +52,9 @@ async def stream(body: Message, request: Request, user: User = Depends(current_u
         try:
             result = await run_turn(request.app, user, creds.credentials, body.message, LiveTrace(queue))
             result["usage"].pop("models", None)  # a set cannot be sent as JSON
+            for part in re.findall(r"\S+\s*", result["reply"]):  # show the reply word by word
+                queue.put_nowait(event("token", part))
+                await asyncio.sleep(0.02)
             queue.put_nowait(event("reply", result))
         except Exception:
             logging.exception("chat failed")

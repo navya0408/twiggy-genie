@@ -202,3 +202,24 @@ def test_make_it_two_and_swap_need_no_llm(monkeypatch, server_url):
     swapped = say("swap the paneer for something less spicy")
     assert "2 x Mild Rice" in swapped["reply"] and swapped["awaiting_confirmation"]
     assert "placed" in say("yes")["reply"]
+
+
+def test_offers_the_usual_and_still_needs_yes(monkeypatch, server_url):
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+    h = auth(token)
+
+    async def no_llm(messages, tools):
+        raise AssertionError("the usual needs no LLM")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=h, timeout=30).json()
+    client.post("/api/cart", json={"dish_id": "T-A", "quantity": 2}, headers=h)
+    say_id = client.post("/api/orders/preview", headers=h).json()["confirmation_id"]
+    client.post("/api/orders", json={"confirmation_id": say_id}, headers=h)
+    assert "Your usual from Test: 2 x T-A" in say("hi")["reply"]
+    assert say("order")["awaiting_confirmation"] and len(client.get("/api/orders", headers=h).json()) == 1
+    assert "placed" in say("order the above one")["reply"]
+    assert "usual from Test" in say("my usual from Test's")["reply"]
+    stream = httpx2.post(f"{server_url}/api/chat/stream", json={"message": "no"}, headers=h, timeout=30).text
+    assert "event: token" in stream and "event: reply" in stream
