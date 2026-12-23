@@ -23,3 +23,4 @@ fieldset label { display: inline-block; margin-right: 10px; }
 .status { font-weight: 600; color: #2b8a3e; }
 .error { color: #c92a2a; }
 @media (max-width: 700px) { .layout { grid-template-columns: 1fr; height: auto; } main { height: 75vh; } }
+.share { word-break: break-all; font-size: 13px; }

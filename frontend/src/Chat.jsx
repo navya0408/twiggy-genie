@@ -13,6 +13,15 @@ const LABELS = {
   cancel_order: (a) => `Cancelled order #${a.order_id}`,
 };
 const DONE = ["DELIVERED", "CANCELLED"];
+// Voice uses the browser's own speech features (Chrome and Edge).
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function say(text) {
+  speechSynthesis.cancel();
+  const speech = new SpeechSynthesisUtterance(text.replaceAll("₹", " rupees "));
+  speech.lang = "en-IN";
+  speechSynthesis.speak(speech);
+}
 
 export default function Chat({ token, onLogout }) {
   const [messages, setMessages] = useState([{ role: "genie", text: "Hi! What would you like to eat?" }]);
@@ -25,6 +34,34 @@ export default function Chat({ token, onLogout }) {
   const [typing, setTyping] = useState("");
   const watching = useRef(new Map());
   const end = useRef(null);
+  const [voice, setVoice] = useState(false);
+  const speak = useRef(false);
+  const [link, setLink] = useState("");
+
+  function listen() {
+    speechSynthesis.cancel();
+    const mic = new Recognition();
+    mic.lang = "en-IN";
+    mic.onresult = (e) => send(e.results[0][0].transcript.replace(/[.?!]$/, ""));
+    mic.onerror = (e) => setMessages((m) => [...m, { role: "genie", text: `Mic problem: ${e.error}` }]);
+    mic.start();
+  }
+
+  async function share() {
+    try {
+      const { code } = await (await api("/api/group", { token, method: "POST" })).json();
+      setLink(`${location.origin}/?group=${code}`);
+    } catch (err) {
+      setLink(err.message);
+    }
+  }
+
+  // While a group order is open, show what friends add.
+  useEffect(() => {
+    if (!link) return;
+    const timer = setInterval(loadCart, 5000);
+    return () => clearInterval(timer);
+  }, [link]);
 
   const fail = (err) => err.status === 401 && onLogout();
   const loadCart = () => api("/api/cart", { token }).then((r) => r.json()).then(setCart).catch(fail);
@@ -77,6 +114,7 @@ export default function Chat({ token, onLogout }) {
         setTyping("");
         setMessages((m) => [...m, { role: "genie", text: data.reply, trace: [...trace] }]);
         setWaiting(data.awaiting_confirmation);
+        if (speak.current) say(data.reply);
         const placed = data.reply.match(/^Order #(\d+) placed/);
         if (placed) watch(Number(placed[1]));
       });
@@ -111,6 +149,9 @@ export default function Chat({ token, onLogout }) {
         {waiting && <div className="row"><button onClick={() => send("yes")}>Yes, order</button><button className="link" onClick={() => send("no")}>No</button></div>}
         <form className="row" onSubmit={(e) => { e.preventDefault(); send(text); }}>
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Spicy veg food under ₹300" maxLength={500} />
+          {Recognition && <button type="button" title="Speak your order" onClick={listen} disabled={busy}>🎤</button>}
+          <button type="button" className="link" title="Read replies aloud"
+            onClick={() => { speak.current = !voice; setVoice(!voice); speechSynthesis.cancel(); }}>{voice ? "🔊" : "🔇"}</button>
           <button disabled={busy}>Send</button>
         </form>
       </main>
@@ -120,6 +161,9 @@ export default function Chat({ token, onLogout }) {
         {cart.restaurant && <p>{cart.restaurant}</p>}
         {cart.items.map((i) => <div className="line" key={i.dish_id}><span>{i.quantity} × {i.name}</span><span>₹{i.price * i.quantity}</span></div>)}
         <div className="line total"><span>Total</span><span>₹{cart.total}</span></div>
+        <button onClick={share}>Start group order</button>
+        {link && <p className="share">{link}</p>}
+        {link && <p>Items friends add appear here. Say "checkout" to review.</p>}
         {Object.entries(orders).reverse().map(([id, status]) => (
           <div className="line" key={id}><span>Order #{id}</span><span className="status">{status.replaceAll("_", " ")}</span></div>
         ))}

@@ -9,6 +9,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from app.auth import user_from_token
 from app.db import Base, engine
+from app.group import router as group_router
 from app.mcp_server import mcp
 from app.routes_auth import router as auth_router
 from app.routes_chat import router as chat_router
@@ -37,6 +38,7 @@ app = FastAPI(title="Twiggy Genie", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(shop_router)
 app.include_router(chat_router)
+app.include_router(group_router)
 app.router.routes.extend(mcp_app.routes)  # adds /mcp
 
 

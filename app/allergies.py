@@ -6,11 +6,12 @@ from app.models import ChatAllergen
 
 WORDS = {"tree nut": ["tree_nut"], "peanut": ["peanut"], "nut": ["peanut", "tree_nut"],
          "dairy": ["dairy"], "milk": ["dairy"], "gluten": ["gluten"], "soya": ["soy"], "soy": ["soy"],
-         "egg": ["egg"], "shellfish": ["shellfish"]}
+         "egg": ["egg"], "shellfish": ["shellfish"],
+         "mungfali": ["peanut"], "doodh": ["dairy"], "anda": ["egg"]}  # Hinglish
 TERM = rf"(?:{'|'.join(WORDS)})s?\b"
 TERMS = rf"{TERM}(?:(?:\s*,\s*|\s+(?:and|or|&)\s+){TERM})*"
 LASTING = re.compile(rf"allergic to\s+({TERMS})|({TERMS})\s+allerg", re.I)
-ONE_ORDER = re.compile(rf"\b(?:no|without)\s+({TERMS})|\b({TERM})[- ]free", re.I)
+ONE_ORDER = re.compile(rf"\b(?:no|without|bina)\s+({TERMS})|\b({TERM})[- ]free|\b({TERMS})\s+(?:nahi|mat)\b", re.I)
 
 
 def find(message: str) -> dict[str, bool]:
