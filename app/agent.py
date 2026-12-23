@@ -106,6 +106,13 @@ async def swap(mcp, chat, trace, old, new_id):
     return summary(preview, preview["total"])
 
 
+# A diet, allergy or price is enough to act on, without asking what to eat.
+DETAILED = re.compile(r"\b(jain|veg|vegetarian|non-?veg|eggetarian|gluten|dairy|soy|peanuts?|nuts?|"
+                      r"allerg\w*|(?:under|below) (?:rs |₹)?\d+)\b", re.I)
+NUDGE = ("That request is specific enough. Do not ask a question: search, choose one suitable "
+         "dish, add it and call preview_order.")
+
+
 def is_vague(message):
     words = re.findall(r"[a-z]+|\d+", message.lower())
     return bool(words) and set(words) <= VAGUE
@@ -170,7 +177,7 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Be brief.
 User: diet {diet}, allergens {allergens}, city {city}, default budget Rs {budget}.
 Current cart: {cart}
 Rules:
-- If the request is vague (no food, taste or cuisine) or refers to something that
+- If the request is vague (no food, taste, cuisine, diet, allergy or price) or refers to something that
   does not exist (like "make it two" with an empty cart), ask ONE short question and call no tools.
 - To find a named dish, call search_restaurants with "dish". Never say something is
   unavailable without searching by its name first.
@@ -240,6 +247,7 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
 
     blocked, searched = None, []
     preview, changed, text = None, False, "Sorry, I could not finish that. Can you rephrase?"
+    nudged = False
     for _ in range(MAX_STEPS):
         response = await llm(messages, tools)
         if response.usage:
@@ -250,6 +258,12 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
         messages.append(reply.model_dump(exclude_none=True))
         if not reply.tool_calls:
             text = reply.content or text
+            # Asked a question although nothing was looked up: push back once.
+            if not (nudged or trace) and DETAILED.search(message) and not BROWSE.search(message) \
+                    and text.rstrip().endswith("?"):
+                messages.append({"role": "user", "content": NUDGE})
+                nudged = True
+                continue
             break
         for c in reply.tool_calls:
             try:

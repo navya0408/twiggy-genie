@@ -158,3 +158,18 @@ def test_both_models_down_says_busy(monkeypatch, server_url):
     r = httpx2.post(f"{server_url}/api/chat", json={"message": "spicy paneer"},
                     headers=auth(token), timeout=30)
     assert r.status_code == 200 and "busy" in r.json()["reply"]
+
+
+def test_does_not_ask_when_diet_is_given(monkeypatch, server_url):
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+    script = [fake(text="What would you like?"), fake("add_to_cart", {"dish_id": "T-A"}),
+              fake(text="ok")]
+
+    async def fake_llm(messages, tools):
+        return script.pop(0)
+
+    monkeypatch.setattr(agent, "llm", fake_llm)
+    r = httpx2.post(f"{server_url}/api/chat", json={"message": "veg food, gluten free"},
+                    headers=auth(token), timeout=30).json()
+    assert r["awaiting_confirmation"]
