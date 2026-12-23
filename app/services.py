@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import update
 
 from app.db import SessionLocal
-from app.models import CartItem, Confirmation, Dish, Order, Restaurant, now
+from app.models import CartItem, Confirmation, Dish, HighValueAsk, Order, Restaurant, now
 
 HIGH_VALUE = 2000
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -221,9 +221,15 @@ def place_order(user, confirmation_id: str, confirm_high_value: bool = False):
         cart, problems = _cart(db, user)
         if problems or _snapshot(cart) != c.cart_snapshot:
             raise ShopError("Cart or availability changed. Preview the order again")
-        if c.total > HIGH_VALUE and not confirm_high_value:
-            raise ShopError(f"Total ₹{c.total} is above ₹{HIGH_VALUE}. Ask the user again, "
-                            "then set confirm_high_value")
+        if c.total > HIGH_VALUE:
+            asked = db.get(HighValueAsk, c.id)
+            # The first attempt is always refused, even with the flag already set.
+            if not asked or not confirm_high_value:
+                if not asked:
+                    db.add(HighValueAsk(confirmation_id=c.id))
+                    db.commit()
+                raise ShopError(f"Total ₹{c.total} is above ₹{HIGH_VALUE}. Ask the user again. If they "
+                                "agree, call place_order with confirm_high_value=true")
         # Claim the id in one step, so two requests cannot both use it.
         claimed = db.execute(update(Confirmation).where(
             Confirmation.id == c.id, Confirmation.used.is_(False)).values(used=True))

@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.db import SessionLocal
-from app.models import User
+from app.models import ChatAllergen, User
 
 SECRET = os.getenv("JWT_SECRET", "")
 if len(SECRET) < 32:
@@ -29,7 +29,12 @@ def user_from_token(token: str) -> User | None:
     except jwt.InvalidTokenError:  # forged, broken or expired
         return None
     with SessionLocal() as db:
-        return db.get(User, int(data["sub"]))
+        user = db.get(User, int(data["sub"]))
+        if user:  # allergens mentioned in chat apply to the API and MCP too
+            extra = db.query(ChatAllergen).filter_by(user_id=user.id).all()
+            db.expunge(user)
+            user.allergens = sorted(set(user.allergens) | {a.allergen for a in extra})
+        return user
 
 
 def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> User:

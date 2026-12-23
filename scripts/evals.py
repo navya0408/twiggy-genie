@@ -91,7 +91,7 @@ async def run_one(app, case):
             "output": sum(t["usage"]["output"] for t in turns),
             "correct_refusal": case["id"] in NOT_IN_DATA and not violations and not cart["total"]
                                and failures != ["LLM unavailable"],
-            "models": set().union(*(t["usage"].get("models", set()) for t in turns)),
+            "models": sorted(set().union(*(t["usage"].get("models", set()) for t in turns))),
             "reply": first["reply"]}
 
 
@@ -137,6 +137,7 @@ async def main():
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--only", help="ids, for example 4,11")
     parser.add_argument("--delay", type=float, default=20, help="seconds between requests")
+    parser.add_argument("--resume", action="store_true", help="continue a run stopped by rate limits")
     args = parser.parse_args()
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/eval.db"
     from app.main import app, lifespan
@@ -146,11 +147,18 @@ async def main():
     cases = json.loads(Path("data/intents.json").read_text(encoding="utf-8"))
     wanted = {int(i) for i in args.only.split(",")} if args.only else None
     cases = [c for c in cases if not wanted or c["id"] in wanted][:args.limit]
-    results = []
+    progress = Path("evals_progress.json")
+    results = json.loads(progress.read_text(encoding="utf-8")) if args.resume and progress.exists() else []
+    done = {r["id"] for r in results}
+    cases = [c for c in cases if c["id"] not in done]
     async with lifespan(app):
         for case in cases:
             result = await run_one(app, case)
+            if result["failures"] == ["LLM unavailable"]:
+                print("Both models are unavailable. Run again later with --resume.")
+                return  # don't record outages as agent failures or touch the README
             results.append(result)
+            progress.write_text(json.dumps(results), encoding="utf-8")
             print(f"#{case['id']:>2} {'PASS' if result['ok'] else 'FAIL'}  {case['text'][:45]}  "
                   f"{'; '.join(result['violations'] + result['failures'])}")
             Path("EVALS.md").write_text(report(results), encoding="utf-8")  # saved as we go

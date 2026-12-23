@@ -146,3 +146,15 @@ def test_offers_swaps_and_number_swaps(monkeypatch, server_url):
     swapped = say("1")
     assert "T-C" in swapped["reply"] and "T-A" not in swapped["reply"]
     assert swapped["awaiting_confirmation"]
+
+
+def test_both_models_down_says_busy(monkeypatch, server_url):
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+
+    async def down(messages, tools):
+        raise agent.LLMBusy
+
+    monkeypatch.setattr(agent, "llm", down)
+    r = httpx2.post(f"{server_url}/api/chat", json={"message": "spicy paneer"},
+                    headers=auth(token), timeout=30)
+    assert r.status_code == 200 and "busy" in r.json()["reply"]

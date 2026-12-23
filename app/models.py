@@ -92,3 +92,17 @@ class Chat(Base):
     messages: Mapped[list] = mapped_column(JSON, default=list)
     # Set while waiting for "yes": {"id", "total", "asked_twice"}
     pending: Mapped[dict | None] = mapped_column(JSON)
+
+
+class HighValueAsk(Base):
+    """A large order was refused once, so the user can be asked again."""
+    __tablename__ = "high_value_asks"
+    confirmation_id: Mapped[str] = mapped_column(primary_key=True)
+
+
+class ChatAllergen(Base):
+    """An allergen mentioned in chat, enforced like the profile's allergens."""
+    __tablename__ = "chat_allergens"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    allergen: Mapped[str] = mapped_column(primary_key=True)
+    temporary: Mapped[bool]  # "no peanuts" lasts one order; "allergic to" stays

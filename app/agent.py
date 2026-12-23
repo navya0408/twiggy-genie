@@ -10,7 +10,8 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from app import services
+from app import allergies, services
+from app.auth import user_from_token
 from app.db import SessionLocal
 from app.llm import LLMBusy, llm
 from app.models import Chat
@@ -205,16 +206,20 @@ async def confirm(mcp, chat, trace, message):
     """Handles yes / no with no LLM involved."""
     p = chat.pending
     if NO.fullmatch(message):
+        allergies.forget_temporary(chat.user_id)
         chat.pending = None
         return "Okay, I have not ordered anything. Your cart is saved."
     if p["total"] > services.HIGH_VALUE and not p["asked_twice"]:
         chat.pending = {**p, "asked_twice": True}
+        # This first attempt is refused by the server, which records that we asked.
+        await call(mcp, trace, "place_order", {"confirmation_id": p["id"]})
         return f"This is a large order: ₹{p['total']}. Are you sure? (yes/no)"
     order, error = await call(mcp, trace, "place_order", {
         "confirmation_id": p["id"], "confirm_high_value": p["asked_twice"]})
     chat.pending = None
     if not order:
         return f"I could not place it. {error}"
+    allergies.forget_temporary(chat.user_id)
     return f"Order #{order['order_id']} placed, total ₹{order['total']}."
 
 
@@ -298,11 +303,15 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
     trace = [] if trace is None else trace
     with SessionLocal() as db:
         chat = db.get(Chat, user.id) or Chat(user_id=user.id, messages=[], pending=None)
-    try:
-        # Real MCP over HTTP, delivered inside this process.
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
-                                      headers={"Authorization": f"Bearer {token}"}) as http:
-            async with Client(streamable_http_client("http://genie/mcp", http_client=http)) as mcp:
+    mentioned = allergies.find(message)
+    if mentioned:
+        allergies.remember(user.id, mentioned)
+        user = user_from_token(token)  # reload with the new allergens
+    # Real MCP over HTTP, delivered inside this process.
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
+                                  headers={"Authorization": f"Bearer {token}"}) as http:
+        async with Client(streamable_http_client("http://genie/mcp", http_client=http)) as mcp:
+            try:
                 # Numbers offered in the previous reply, if any.
                 offered = chat.messages[-1].get("options", []) if chat.messages else []
                 options, extra = [], {}
@@ -329,10 +338,12 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     chat.pending = None  # anything else needs a fresh preview
                     reply = await agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
                     options = extra.get("options", [])
-    except LLMBusy:
-        options, extra = [], {}
-        reply = "Genie is busy right now. Please try again shortly."
+            except LLMBusy:
+                options, extra = [], {}
+                reply = "Genie is busy right now. Please try again shortly."
     reply = reply.replace("**", "")
+    if mentioned:
+        reply = f"Noted, I will avoid: {', '.join(sorted(mentioned))}.\n{reply}"
     chat.messages = [*chat.messages, {"role": "user", "content": message},
                      {"role": "assistant", "content": reply, "options": options,
                       **({"swap": extra["swap"]} if "swap" in extra else {})}][-20:]

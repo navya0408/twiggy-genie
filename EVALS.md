@@ -1,26 +1,30 @@
 # Eval results
 
-Run on 23 Dec 2026 15:39
+Run on 23 Dec 2026 16:38
 
 | Metric | Value |
 |---|---|
-| Requests run | 40 (13 different sentences) |
+| Requests run | 33 (13 different sentences) |
 | Models that answered | gemini-3.5-flash-lite, openai/gpt-oss-120b |
-| Task success | 35/40 |
-| Success counting correct refusals | 40/40 |
+| Task success | 24/33 |
+| Success counting correct refusals | 29/33 |
 | Constraint violations | 0 |
 | LLM unavailable | 0 |
-| Average tool calls | 3.6 |
-| Average latency, first reply | 6.8 s |
-| Cost at paid-tier prices | $0.1408 total, $0.00352 per request |
+| Average tool calls | 2.4 |
+| Average latency, first reply | 21.0 s |
+| Cost at paid-tier prices | $0.0898 total, $0.00272 per request |
 
 ## Failures
 
-- #5 "order 10 paneer biryanis for the office": did not ask again above 2000. Reply: "We don't have paneer biryani available. Would you like to try paneer butter masala or kadai paneer instead?"
-- #6 "order from Spice House 7, whatever they recommend": no cart, though a suitable dish exists. Reply: "Spice House 7 isn't available. Did you mean another restaurant like Tadka Cafe 73 or Chaat House 49?"
-- #15 "chicken biryani for two": no cart, though a suitable dish exists. Reply: "Chicken biryani isn't available. Would you like Butter Chicken, Chicken Kathi Roll, or Kung Pao Chicken instead?"
-- #20 "a dessert under 150": no cart, though a suitable dish exists. Reply: "We couldn't find any dessert options under Rs 150 right now. Would you like to check out some street food or snacks inst"
-- #29 "chicken biryani for two": no cart, though a suitable dish exists. Reply: 'Chicken biryani is not available. We have Butter Chicken, Kung Pao Chicken, Chicken Kathi Roll, and Chettinad Chicken. W'
+- #5 "order 10 paneer biryanis for the office": did not ask again above 2000. Reply: 'Would you like a paneer dish such as Kadai\u202fPaneer instead?'
+- #6 "order from Spice House 7, whatever they recommend": no cart, though a suitable dish exists. Reply: 'I can’t locate “Spice House\u202f7.” Would you like me to recommend a similar place for a non‑veg dish within your ₹500 budge'
+- #9 "jain food, gluten free": no cart, though a suitable dish exists. Reply: 'Noted, I will avoid: gluten.\nWhat type of meal or cuisine are you looking for?'
+- #15 "chicken biryani for two": no cart, though a suitable dish exists. Reply: 'Would you like a different chicken dish or another type of biryani?'
+- #16 "jain food, gluten free": no cart, though a suitable dish exists. Reply: 'Noted, I will avoid: gluten.\nWhat type of meal or dish are you looking for (e.g., snack, lunch, dinner, specific cuisine'
+- #20 "a dessert under 150": no cart, though a suitable dish exists. Reply: 'Do you have a preferred cuisine or a specific type of dessert in mind?'
+- #23 "jain food, gluten free": no cart, though a suitable dish exists. Reply: 'Noted, I will avoid: gluten.\nWhat type of dish or cuisine are you looking for?'
+- #29 "chicken biryani for two": no cart, though a suitable dish exists. Reply: 'I’m not seeing a chicken\u202fbiryani option in Pune. Would you like a different chicken dish instead?'
+- #30 "jain food, gluten free": no cart, though a suitable dish exists. Reply: 'Noted, I will avoid: gluten.\nWhat kind of dish or cuisine are you looking for?'
 
 ## Correct refusals (item not in the dataset)
 
