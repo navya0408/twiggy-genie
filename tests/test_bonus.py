@@ -28,3 +28,40 @@ def test_voice_transcripts():
     assert agent.in_english("Kuchh Tika khana hai") == "something spicy"
     assert agent.in_english("paneer tikka") == "paneer tikka"
     assert agent.NO.fullmatch("Nahin")
+
+
+def test_more_spoken_forms():
+    assert agent.in_english("pahla wala") == "1" and agent.in_english("doosra") == "2"
+    assert agent.ONLY_SPICY.fullmatch(agent.in_english("Kuchh Tika khana hai"))
+    assert not agent.ONLY_SPICY.fullmatch("spicy paneer under 300")
+
+
+def test_cart_commands():
+    for text in ("check out", "Checkout.", "review my cart", "place the order"):
+        assert agent.CHECKOUT.fullmatch(text), text
+    assert agent.CLEAR.fullmatch("clear my cart") and not agent.CLEAR.fullmatch("clear soup")
+
+
+def test_spoken_yes():
+    for text in ("yes", "yes order", "Yes, place the order.", "okay confirm", "haan kar do", "order it now"):
+        assert agent.YES.fullmatch(text), text
+    for text in ("yes but add rice", "ok no", "don't order", "order paneer", "no"):
+        assert not agent.YES.fullmatch(text), text
+
+
+def test_busy_model_keeps_the_pending_order(monkeypatch, server_url):
+    import httpx2
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+    h = auth(token)
+
+    async def down(messages, tools):
+        raise agent.LLMBusy
+
+    monkeypatch.setattr(agent, "llm", down)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=h, timeout=30).json()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)
+    assert say("yes")["awaiting_confirmation"]  # preview first, not an order
+    assert "still waiting" in say("yes order but also add rice")["reply"]
+    assert "placed" in say("yes order")["reply"]
+    assert agent.CHECKOUT.fullmatch("order up to what is in cart")

@@ -17,8 +17,9 @@ from app.llm import LLMBusy, llm
 from app.models import Chat
 
 MAX_STEPS = 8
-YES = re.compile(r"(haan ji|haan|ji haan|kar do|theek hai|yes|y|yeah|yep|ok|okay|sure|confirm|go ahead|haan|place (it|the order)|order it)"
-                 r"([ ,]+(kar do|please|confirm|go ahead|place (it|the order)|order it))*[.! ]*", re.I)
+# Starts with a clear yes word, followed only by words that do not change the meaning.
+YES = re.compile(r"(yes|y|yeah|yep|ok|okay|sure|confirm|go ahead|haan ji|haan|ji haan|theek hai|kar do|place|order)"
+                 r"(?:[ ,]+(yes|ok|okay|please|confirm|go ahead|place|order|it|the|my|now|kar do|karo))*[.! ]*", re.I)
 NO = re.compile(r"(nahin|nahi|mat karo|rehne do|no|nope|cancel|stop|nahi|don'?t)( thanks| please| order( it)?)?[.! ]*", re.I)
 
 # A message made only of these words says nothing about what to order.
@@ -226,8 +227,8 @@ SUGGEST = re.compile(r"\b(suggest|what should i (?:eat|have)|kya kha(?:u|un|oon|
 
 # Speech gives words, not digits: "one", "the second one", "pehla wala".
 POSITIONS = {word: n for n, words in enumerate(
-    ["one first pehla", "two second dusra", "three third teesra", "four fourth chautha",
-     "five fifth paanchva"], 1) for word in words.split()}
+    ["one first pehla pahla pehela pahela pahila", "two second dusra doosra dusara",
+     "three third teesra tisra teesara", "four fourth chautha chotha", "five fifth paanchva panchva"], 1) for word in words.split()}
 POSITION = re.compile(rf"(?:(?:the|number|option|item) )?({'|'.join(POSITIONS)})(?: one| wala)?(?: please)?[.! ]*", re.I)
 # Speech often writes "teekha" (spicy) as "tika".
 SPICY = re.compile(r"\b(?:kuchh?|koi) (?:t(?:ee|i)kh?a)\b(?: khana)?(?: (?:hai|chahiye))?", re.I)
@@ -256,6 +257,23 @@ async def suggestions(mcp, user, trace):
         return f"{why} I found nothing suitable right now.", []
     lines = [f"{n}. {d['name']}: ₹{d['price']} from {d['restaurant']}" for n, d in enumerate(options.values(), 1)]
     return f"{why} You could try:\n" + "\n".join(lines) + "\nReply with a number.", [d["id"] for d in options.values()]
+
+
+# Just "something spicy": show hot dishes without asking the LLM.
+ONLY_SPICY = re.compile(r"(?:(?:something|anything) )?spicy(?: food| khana(?: hai)?)?[.! ]*", re.I)
+
+
+# Cart commands that must work even when the LLM is unavailable.
+CHECKOUT = re.compile(r"(?:order (?:up ?to )?(?:what(?:ever)? is |everything )?(?:in )?(?:the |my )?cart|check ?out|review(?: (?:the|my))? (?:cart|order)|place (?:the |my )?order)(?: please)?[.! ]*", re.I)
+CLEAR = re.compile(r"(?:clear|empty)(?: (?:the|my))? cart(?: please)?[.! ]*", re.I)
+
+
+async def clear_cart(mcp, chat, trace, user):
+    for item in services.view_cart(user)["items"]:
+        await call(mcp, trace, "add_to_cart", {"dish_id": item["dish_id"], "quantity": -item["quantity"]})
+    chat.pending = None
+    allergies.forget_temporary(user.id)
+    return "Your cart is empty now. What would you like?"
 
 
 def is_vague(message):
@@ -298,7 +316,9 @@ def cuisine_only(message):
 
 
 async def show_options(mcp, user, trace, cuisine, seen):
-    data, error = await call(mcp, trace, "search_restaurants", {"cuisine": cuisine, "max_price": user.budget})
+    """`cuisine` may also be "spicy"."""
+    wanted = {"min_spice": 4} if cuisine == "spicy" else {"cuisine": cuisine}
+    data, error = await call(mcp, trace, "search_restaurants", {**wanted, "max_price": user.budget})
     if data is None:
         return error, []
     options = {}
@@ -471,11 +491,12 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
                                   headers={"Authorization": f"Bearer {token}"}) as http:
         async with Client(streamable_http_client("http://genie/mcp", http_client=http)) as mcp:
+            waiting = chat.pending  # kept in case the LLM is unavailable
             try:
                 # Numbers offered in the previous reply, if any.
                 offered = chat.messages[-1].get("options", []) if chat.messages else []
                 options, extra = [], {}
-                cuisine = cuisine_only(message)
+                cuisine = "spicy" if ONLY_SPICY.fullmatch(message) else cuisine_only(message)
                 numbers = picked_numbers(message, len(offered))
                 followed = await follow_up(mcp, chat, trace, user, message)
                 old = chat.messages[-1].get("swap") if chat.messages else None
@@ -484,7 +505,7 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 greeting = GREETING.fullmatch(message) and not chat.pending
                 question, items = (offer_usual(user, (asked and asked["place"]) or "")
                                    if asked or greeting else (None, None))
-                if usual and (YES.fullmatch(message) or TAKE.fullmatch(message)):
+                if usual and (YES.fullmatch(message) or TAKE.fullmatch(message) or CHECKOUT.fullmatch(message) and message.lower().startswith("place")):
                     reply = await add_usual(mcp, chat, trace, user, usual)
                 elif usual and NO.fullmatch(message):
                     reply = "No problem. What would you like instead?"
@@ -493,7 +514,10 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     reply, extra = question, {"usual": items}
                 elif asked:
                     reply = "I don't know your usual yet. What would you like?"
-                elif message.lower() == "checkout" and services.view_cart(user)["items"]:
+                elif CLEAR.fullmatch(message):
+                    reply = await clear_cart(mcp, chat, trace, user)
+                elif ((CHECKOUT.fullmatch(message) or YES.fullmatch(message)) and not chat.pending
+                      and services.view_cart(user)["items"]):  # shows the preview, never orders
                     preview, error = await call(mcp, trace, "preview_order", {})
                     if preview:
                         chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
@@ -527,6 +551,9 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
             except LLMBusy:
                 options, extra = [], {}
                 reply = "Genie is busy right now. Please try again shortly."
+                if waiting:
+                    chat.pending = waiting
+                    reply += " Your cart is still waiting: say yes to order it as shown."
     reply = reply.replace("**", "")
     if mentioned:
         reply = f"Noted, I will avoid: {', '.join(sorted(mentioned))}.\n{reply}"
