@@ -7,7 +7,7 @@ import httpx2
 
 from app import agent
 from app.db import SessionLocal
-from app.models import Dish
+from app.models import Dish, Restaurant
 from tests.test_auth import auth, client
 from tests.test_shop import seed
 
@@ -173,3 +173,32 @@ def test_does_not_ask_when_diet_is_given(monkeypatch, server_url):
     r = httpx2.post(f"{server_url}/api/chat", json={"message": "veg food, gluten free"},
                     headers=auth(token), timeout=30).json()
     assert r["awaiting_confirmation"]
+
+
+def test_make_it_two_and_swap_need_no_llm(monkeypatch, server_url):
+    seed()
+    with SessionLocal() as db:
+        if not db.get(Restaurant, "T2"):
+            db.add(Restaurant(id="T2", name="Spice", city="Pune", cuisine="Indian", description="x",
+                              lat=18.52, lng=73.85, rating=4, open_hours="10:00-23:00",
+                              is_open=True, price_band=1))
+            db.flush()
+            for dish_id, name, spice in [("S-1", "Hot Paneer", 4), ("S-2", "Mild Rice", 1)]:
+                db.add(Dish(id=dish_id, restaurant_id="T2", name=name, veg_type="veg",
+                            jain_friendly=False, spice_level=spice, allergens=[], price=200,
+                            prep_minutes=10, rating=4))
+            db.commit()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+
+    async def no_llm(messages, tools):
+        raise AssertionError("these follow-ups are handled by code")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m},
+                                headers=auth(token), timeout=30).json()
+    assert "empty" in say("make it two")["reply"]
+    client.post("/api/cart", json={"dish_id": "S-1", "quantity": 1}, headers=auth(token))
+    assert "2 x Hot Paneer" in say("make it two")["reply"]
+    swapped = say("swap the paneer for something less spicy")
+    assert "2 x Mild Rice" in swapped["reply"] and swapped["awaiting_confirmation"]
+    assert "placed" in say("yes")["reply"]

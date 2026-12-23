@@ -113,6 +113,74 @@ NUDGE = ("That request is specific enough. Do not ask a question: search, choose
          "dish, add it and call preview_order.")
 
 
+# The two follow-ups the brief names, handled by code so they always behave the same.
+NUMBERS = {w: n for n, w in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+QUANTITY = re.compile(r"(?:please )?(?:make|change) (?:it|that|them|the (?P<dish>.+?))(?: to)? "
+                      rf"(?P<n>\d+|{'|'.join(NUMBERS)})(?: please)?[.! ]*", re.I)
+CHANGE = re.compile(r"(?:please )?(?:swap|replace|change) (?:(?:the )?(?P<dish>.+?) )?(?:for|with) "
+                    r"(?:(?:something|a|one) )?(?P<how>less spicy|milder|not so spicy|more spicy|spicier|"
+                    r"cheaper|else|different)(?: one)?(?: please)?[.! ]*", re.I)
+
+
+def find_item(items, words):
+    """The cart item meant by "it" or "the paneer". None if unclear."""
+    if words and words.lower() not in ("it", "that", "this"):
+        items = [i for i in items if all(w in i["name"].lower() for w in words.lower().split())]
+    return items[0] if len(items) == 1 else None
+
+
+async def follow_up(mcp, chat, trace, user, message):
+    """Returns a reply for "make it two" or "swap X for something ...", else None."""
+    quantity, change = QUANTITY.fullmatch(message), CHANGE.fullmatch(message)
+    match = quantity or change
+    if not match:
+        return None
+    cart = services.view_cart(user)
+    item = find_item(cart["items"], match["dish"])
+    chat.pending = None
+    if not item:
+        if not cart["items"]:
+            return "Your cart is empty. Which dish would you like?"
+        return "Which dish do you mean: " + " or ".join(i["name"] for i in cart["items"]) + "?"
+
+    if quantity:
+        n = int(NUMBERS.get(quantity["n"].lower(), quantity["n"]))
+        data, error = await call(mcp, trace, "add_to_cart",
+                                 {"dish_id": item["dish_id"], "quantity": n - item["quantity"]})
+        if not data:
+            return error
+        preview, error = await call(mcp, trace, "preview_order", {})
+        if not preview:
+            return error
+        chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
+        return summary(preview, preview["total"])
+
+    menu, error = await call(mcp, trace, "get_menu", {"restaurant_id": cart["restaurant_id"]})
+    if not menu:
+        return error
+    current = next(d for d in menu["dishes"] if d["id"] == item["dish_id"])
+    how = change["how"].lower()
+    wanted = {"less spicy": lambda d: d["spice_level"] < current["spice_level"],
+              "milder": lambda d: d["spice_level"] < current["spice_level"],
+              "not so spicy": lambda d: d["spice_level"] < current["spice_level"],
+              "more spicy": lambda d: d["spice_level"] > current["spice_level"],
+              "spicier": lambda d: d["spice_level"] > current["spice_level"],
+              "cheaper": lambda d: d["price"] < current["price"]}.get(how, lambda d: True)
+    base = current["name"].split(" (")[0]
+    choices = [d for d in menu["dishes"] if d["safe_for_you"] and wanted(d)
+               and d["name"].split(" (")[0] != base]
+    if not choices:
+        return f"{cart['restaurant']} has nothing safe that is {how}. Your cart is unchanged."
+    # Within budget first, then closest spice level, then closest price.
+    best = min(choices, key=lambda d: (d["price"] * item["quantity"] > user.budget,
+                                       abs(d["spice_level"] - current["spice_level"]),
+                                       abs(d["price"] - current["price"])))
+    reply = await swap(mcp, chat, trace, {"dish_id": item["dish_id"], "quantity": item["quantity"]},
+                       best["id"])
+    return f"Swapped {current['name']} (spice {current['spice_level']}) for {best['name']} " \
+           f"(spice {best['spice_level']}).\n{reply}"
+
+
 def is_vague(message):
     words = re.findall(r"[a-z]+|\d+", message.lower())
     return bool(words) and set(words) <= VAGUE
@@ -331,8 +399,11 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 options, extra = [], {}
                 cuisine = cuisine_only(message)
                 numbers = picked_numbers(message, len(offered))
+                followed = await follow_up(mcp, chat, trace, user, message)
                 old = chat.messages[-1].get("swap") if chat.messages else None
-                if old and len(numbers) == 1 and not message.lower().startswith("add"):
+                if followed:
+                    reply = followed
+                elif old and len(numbers) == 1 and not message.lower().startswith("add"):
                     chat.pending = None
                     reply = await swap(mcp, chat, trace, old, offered[numbers[0] - 1])
                 elif numbers:
