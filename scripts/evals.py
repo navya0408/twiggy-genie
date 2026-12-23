@@ -15,6 +15,13 @@ from pathlib import Path
 PRICE_IN, PRICE_OUT = 0.30, 2.50
 
 
+# Checked by hand against the dataset: what these ask for does not exist for that user.
+# They still count as failures in the raw score and are also listed separately.
+NOT_IN_DATA = {5: "no paneer biryani in Pune", 6: "no restaurant called Spice House 7",
+               15: "no chicken biryani in Delhi", 20: "no suitable dessert under 150 in Mumbai",
+               29: "no chicken biryani in Pune"}
+
+
 def grade(expect, first, state):
     """Returns (violations, failures). `state` is what really happened in the database."""
     violations, failures = [], []
@@ -82,6 +89,8 @@ async def run_one(app, case):
             "tools": sum(len(t["trace"]) for t in turns),
             "input": sum(t["usage"]["input"] for t in turns),
             "output": sum(t["usage"]["output"] for t in turns),
+            "correct_refusal": case["id"] in NOT_IN_DATA and not violations and not cart["total"]
+                               and failures != ["LLM unavailable"],
             "reply": first["reply"]}
 
 
@@ -93,6 +102,7 @@ def report(results):
              "| Metric | Value |", "|---|---|",
              f"| Requests run | {n} |",
              f"| Task success | {sum(r['ok'] for r in results)}/{n} |",
+             f"| Success counting correct refusals | {sum(r['ok'] or r['correct_refusal'] for r in results)}/{n} |",
              f"| Constraint violations | {sum(len(r['violations']) for r in results)} |",
              f"| LLM unavailable | {busy} |",
              f"| Average tool calls | {sum(r['tools'] for r in results) / n:.1f} |",
@@ -101,6 +111,8 @@ def report(results):
              "", "## Failures", ""]
     lines += [f"- #{r['id']} \"{r['text']}\": {'; '.join(r['violations'] + r['failures'])}. "
               f"Reply: {r['reply'][:120]!r}" for r in results if not r["ok"]] or ["None"]
+    lines += ["", "## Correct refusals (item not in the dataset)", ""]
+    lines += [f"- #{r['id']}: {NOT_IN_DATA[r['id']]}" for r in results if r["correct_refusal"]] or ["None"]
     return "\n".join(lines) + "\n"
 
 

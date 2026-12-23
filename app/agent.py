@@ -142,6 +142,8 @@ Rules:
 - To find a named dish, call search_restaurants with "dish". Never say something is
   unavailable without searching by its name first.
 - If they ask what is available, list up to 5 options and ask which one; do not add any.
+- A meal request with details (diet, price, time, quantity, like "a veg dinner under 350")
+  is an order: choose one suitable dish yourself and add it. Do not just list options.
 - Otherwise act: search, pick suitable dishes, add them, then call preview_order.
 - Stay within the price the user gives (or the default budget) unless they ask for more.
 - "make it two" means raise the quantity; to swap, remove the old dish (negative quantity) first.
