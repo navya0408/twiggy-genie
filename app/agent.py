@@ -73,6 +73,38 @@ def order_history(user):
     return "Your orders, newest first:\n" + "\n".join(lines)
 
 
+def alternatives(cart, searched):
+    """Up to two other dishes from this turn's searches: same restaurant, not dearer.
+
+    They come from search results, so they already match the user's filters."""
+    if len(cart["items"]) != 1:
+        return []
+    chosen = cart["items"][0]
+    found = {}
+    for place in searched:
+        if place["id"] != cart["restaurant_id"]:
+            continue
+        for dish in place["matches"]:
+            name = dish["name"].split(" (")[0]
+            if name != chosen["name"].split(" (")[0] and dish["price"] <= chosen["price"]:
+                found.setdefault(name, dish)
+    return list(found.values())[:2]
+
+
+async def swap(mcp, chat, trace, old, new_id):
+    """Replaces the single cart dish with the chosen one, keeping the quantity."""
+    await call(mcp, trace, "add_to_cart", {"dish_id": old["dish_id"], "quantity": -old["quantity"]})
+    added, error = await call(mcp, trace, "add_to_cart", {"dish_id": new_id, "quantity": old["quantity"]})
+    if not added:  # put the original back
+        await call(mcp, trace, "add_to_cart", old)
+        return error
+    preview, error = await call(mcp, trace, "preview_order", {})
+    if not preview:
+        return error
+    chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
+    return summary(preview, preview["total"])
+
+
 def is_vague(message):
     words = re.findall(r"[a-z]+|\d+", message.lower())
     return bool(words) and set(words) <= VAGUE
@@ -186,7 +218,7 @@ async def confirm(mcp, chat, trace, message):
     return f"Order #{order['order_id']} placed, total ₹{order['total']}."
 
 
-async def agent_loop(mcp, user, chat, trace, usage, message, had_pending):
+async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra):
     if is_vague(message):  # decided in code, so it always asks
         return QUESTION
     cart = services.view_cart(user)
@@ -201,13 +233,14 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending):
         and (t.name in READ_ONLY or not BROWSE.search(message) or ACT.search(message))]
     allowed = {t["function"]["name"] for t in tools}
 
-    blocked = None
+    blocked, searched = None, []
     preview, changed, text = None, False, "Sorry, I could not finish that. Can you rephrase?"
     for _ in range(MAX_STEPS):
         response = await llm(messages, tools)
         if response.usage:
             usage["input"] += response.usage.prompt_tokens
             usage["output"] += response.usage.completion_tokens
+        usage.setdefault("models", set()).add(response.model)
         reply = response.choices[0].message
         messages.append(reply.model_dump(exclude_none=True))
         if not reply.tool_calls:
@@ -223,6 +256,8 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending):
                 data, output = None, f"Error: {e}"
             if c.function.name == "search_restaurants" and data and not data["result"] and args.get("dish"):
                 blocked = services.blocked_reason(user, args["dish"]) or blocked
+            if data and c.function.name == "search_restaurants":
+                searched += data["result"]
             if data and c.function.name == "add_to_cart":
                 changed, preview = True, None
             if data and c.function.name == "preview_order":
@@ -234,7 +269,15 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending):
         preview, _ = await call(mcp, trace, "preview_order", {})
     if preview:
         chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
-        return summary(preview, preview["total"])  # written by code, so numbers are exact
+        reply = summary(preview, preview["total"])  # written by code, so numbers are exact
+        others = alternatives(preview, searched) if changed else []
+        if others:
+            item = preview["items"][0]
+            extra.update(options=[d["id"] for d in others],
+                         swap={"dish_id": item["dish_id"], "quantity": item["quantity"]})
+            reply += "\nOr reply with a number to swap it:\n" + "\n".join(
+                f"{n}. {d['name']}: ₹{d['price']}" for n, d in enumerate(others, 1))
+        return reply
 
     if blocked and not changed:  # written by code, so the reason is accurate
         return f"{blocked} Would you like something else?"
@@ -262,10 +305,14 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
             async with Client(streamable_http_client("http://genie/mcp", http_client=http)) as mcp:
                 # Numbers offered in the previous reply, if any.
                 offered = chat.messages[-1].get("options", []) if chat.messages else []
-                options = []
+                options, extra = [], {}
                 cuisine = cuisine_only(message)
                 numbers = picked_numbers(message, len(offered))
-                if numbers:
+                old = chat.messages[-1].get("swap") if chat.messages else None
+                if old and len(numbers) == 1 and not message.lower().startswith("add"):
+                    chat.pending = None
+                    reply = await swap(mcp, chat, trace, old, offered[numbers[0] - 1])
+                elif numbers:
                     chat.pending = None
                     reply = await add_picks(mcp, chat, trace, offered, numbers)
                 elif HISTORY.search(message):
@@ -280,13 +327,15 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 else:
                     had_pending = bool(chat.pending)
                     chat.pending = None  # anything else needs a fresh preview
-                    reply = await agent_loop(mcp, user, chat, trace, usage, message, had_pending)
+                    reply = await agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
+                    options = extra.get("options", [])
     except LLMBusy:
-        options = []
+        options, extra = [], {}
         reply = "Genie is busy right now. Please try again shortly."
     reply = reply.replace("**", "")
     chat.messages = [*chat.messages, {"role": "user", "content": message},
-                     {"role": "assistant", "content": reply, "options": options}][-20:]
+                     {"role": "assistant", "content": reply, "options": options,
+                      **({"swap": extra["swap"]} if "swap" in extra else {})}][-20:]
     with SessionLocal() as db:
         db.merge(chat)
         db.commit()

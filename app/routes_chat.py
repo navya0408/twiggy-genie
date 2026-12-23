@@ -22,7 +22,9 @@ class Message(BaseModel):
 @router.post("")
 async def chat(body: Message, request: Request, user: User = Depends(current_user),
                creds: HTTPAuthorizationCredentials = Depends(bearer)):
-    return await run_turn(request.app, user, creds.credentials, body.message)
+    result = await run_turn(request.app, user, creds.credentials, body.message)
+    result["usage"].pop("models", None)
+    return result
 
 
 def event(name, data):
@@ -48,6 +50,7 @@ async def stream(body: Message, request: Request, user: User = Depends(current_u
     async def work():
         try:
             result = await run_turn(request.app, user, creds.credentials, body.message, LiveTrace(queue))
+            result["usage"].pop("models", None)  # a set cannot be sent as JSON
             queue.put_nowait(event("reply", result))
         except Exception:
             logging.exception("chat failed")

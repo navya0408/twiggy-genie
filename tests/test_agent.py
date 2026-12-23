@@ -6,6 +6,8 @@ from openai.types.chat import ChatCompletion
 import httpx2
 
 from app import agent
+from app.db import SessionLocal
+from app.models import Dish
 from tests.test_auth import auth, client
 from tests.test_shop import seed
 
@@ -121,3 +123,26 @@ def test_explains_why_a_dish_is_blocked(monkeypatch, server_url):
                         headers=auth(token), timeout=30).json()["reply"]
     assert "allergen: peanut" in reply and "The dishes are: T-B" in reply
     assert "Safe for you: T-A" in reply
+
+
+def test_offers_swaps_and_number_swaps(monkeypatch, server_url):
+    seed()
+    with SessionLocal() as db:
+        if not db.get(Dish, "T-C"):
+            db.add(Dish(id="T-C", restaurant_id="T1", name="T-C", veg_type="veg", jain_friendly=False,
+                        spice_level=1, allergens=[], price=200, prep_minutes=10, rating=4))
+            db.commit()
+    profile = {"diet": "veg", "allergens": ["peanut"], "city": "Pune"}
+    token = client.post("/api/eval/token", json=profile).json()["token"]
+    script = [fake("search_restaurants", {}), fake("add_to_cart", {"dish_id": "T-A"}), fake(text="ok")]
+
+    async def fake_llm(messages, tools):
+        return script.pop(0)
+
+    monkeypatch.setattr(agent, "llm", fake_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m},
+                                headers=auth(token), timeout=30).json()
+    assert "1. T-C" in say("a veg dinner under 350")["reply"]
+    swapped = say("1")
+    assert "T-C" in swapped["reply"] and "T-A" not in swapped["reply"]
+    assert swapped["awaiting_confirmation"]

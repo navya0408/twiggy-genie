@@ -91,6 +91,7 @@ async def run_one(app, case):
             "output": sum(t["usage"]["output"] for t in turns),
             "correct_refusal": case["id"] in NOT_IN_DATA and not violations and not cart["total"]
                                and failures != ["LLM unavailable"],
+            "models": set().union(*(t["usage"].get("models", set()) for t in turns)),
             "reply": first["reply"]}
 
 
@@ -100,7 +101,8 @@ def report(results):
     busy = sum(r["failures"] == ["LLM unavailable"] for r in results)
     lines = ["# Eval results", "", f"Run on {time.strftime('%d %b %Y %H:%M')}", "",
              "| Metric | Value |", "|---|---|",
-             f"| Requests run | {n} |",
+             f"| Requests run | {n} ({len({r['text'] for r in results})} different sentences) |",
+             f"| Models that answered | {', '.join(sorted(set().union(*(r['models'] for r in results)))) or 'none'} |",
              f"| Task success | {sum(r['ok'] for r in results)}/{n} |",
              f"| Success counting correct refusals | {sum(r['ok'] or r['correct_refusal'] for r in results)}/{n} |",
              f"| Constraint violations | {sum(len(r['violations']) for r in results)} |",
@@ -114,6 +116,20 @@ def report(results):
     lines += ["", "## Correct refusals (item not in the dataset)", ""]
     lines += [f"- #{r['id']}: {NOT_IN_DATA[r['id']]}" for r in results if r["correct_refusal"]] or ["None"]
     return "\n".join(lines) + "\n"
+
+
+START, END = "<!-- evals:start -->", "<!-- evals:end -->"
+
+
+def add_to_readme(text, path=Path("README.md")):
+    """Puts the latest results in the README, replacing any earlier ones."""
+    old = path.read_text(encoding="utf-8") if path.exists() else ""
+    before, _, rest = old.partition(START)
+    after = rest.partition(END)[2]
+    body = text.replace("# Eval results", "## Eval results\n\nReproduce with `python -m scripts.evals`."
+                        " Cost assumes Gemini paid-tier prices.").replace("\n## Failures", "\n### Failures")
+    body = body.replace("\n## Correct refusals", "\n### Correct refusals")
+    path.write_text(f"{before.rstrip()}\n\n{START}\n{body}{END}{after or chr(10)}", encoding="utf-8")
 
 
 async def main():
@@ -141,6 +157,9 @@ async def main():
             if case is not cases[-1]:
                 await asyncio.sleep(args.delay)
     print("\n" + report(results))
+    if len(results) >= 25:  # a partial check must not replace the real results
+        add_to_readme(report(results))
+        print("README.md updated.")
 
 
 if __name__ == "__main__":
