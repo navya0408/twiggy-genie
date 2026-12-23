@@ -94,11 +94,12 @@ def run(ctx: Context, action, *args):
 @mcp.tool()
 def search_restaurants(ctx: Context, cuisine: str | None = None, veg_only: bool = False,
                        max_price: int | None = None, min_rating: float | None = None,
-                       max_eta: int | None = None, min_spice: int | None = None) -> list[SearchResult]:
+                       max_eta: int | None = None, min_spice: int | None = None, dish: str | None = None) -> list[SearchResult]:
     """Open restaurants in the user's city with dishes safe for their diet and allergies.
-    max_price is per dish (rupees), max_eta is minutes, min_spice is 1 to 5."""
+    max_price is per dish (rupees), max_eta is minutes, min_spice is 1 to 5.
+    dish filters by words in the dish name, for example "paneer" or "fried rice"."""
     return run(ctx, services.search_restaurants, cuisine, veg_only, max_price,
-               min_rating, max_eta, min_spice)
+               min_rating, max_eta, min_spice, 10, dish)
 
 
 @mcp.tool()

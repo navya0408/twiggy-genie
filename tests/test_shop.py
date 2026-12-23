@@ -38,3 +38,8 @@ def test_rules_and_confirmation():
     assert place(confirmation_id=new).status_code == 400  # above 2000
     assert place(confirmation_id=new, confirm_high_value=True).json()["status"] == "PLACED"
     assert place(confirmation_id=new, confirm_high_value=True).status_code == 400  # reuse
+
+
+def test_plural_dish_names():
+    from app.services import name_words
+    assert name_words("paneer biryanis") == ["paneer", "biryani"]

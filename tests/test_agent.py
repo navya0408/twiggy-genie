@@ -91,3 +91,33 @@ def test_picking_several_numbers():
     assert agent.picked_numbers("2", 5) == [2]
     assert agent.picked_numbers("1, 3 please", 5) == [1, 3]
     assert agent.picked_numbers("10 paneer biryanis", 5) == []
+
+
+def test_order_history_and_dish_search(server_url):
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+    h = auth(token)
+    client.post("/api/cart", json={"dish_id": "T-A", "quantity": 1}, headers=h)
+    cid = client.post("/api/orders/preview", headers=h).json()["confirmation_id"]
+    client.post("/api/orders", json={"confirmation_id": cid}, headers=h)
+    reply = httpx2.post(f"{server_url}/api/chat", json={"message": "can you tell me my past orders"},
+                        headers=h, timeout=30).json()["reply"]
+    assert "T-A" in reply and "placed" in reply
+    search = lambda word: client.get(f"/api/restaurants?dish={word}", headers=h).json()
+    assert search("T-A") and not search("milkshake")
+
+
+def test_explains_why_a_dish_is_blocked(monkeypatch, server_url):
+    seed()
+    profile = {"diet": "veg", "allergens": ["peanut"], "city": "Pune"}
+    token = client.post("/api/eval/token", json=profile).json()["token"]
+    script = [fake("search_restaurants", {"dish": "T-B"}), fake(text="No idea.")]
+
+    async def fake_llm(messages, tools):
+        return script.pop(0)
+
+    monkeypatch.setattr(agent, "llm", fake_llm)
+    reply = httpx2.post(f"{server_url}/api/chat", json={"message": "T-B"},
+                        headers=auth(token), timeout=30).json()["reply"]
+    assert "allergen: peanut" in reply and "The dishes are: T-B" in reply
+    assert "Safe for you: T-A" in reply

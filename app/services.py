@@ -63,8 +63,13 @@ def restaurant_view(user, r) -> dict:
             "open": is_open(r), "travel_minutes": travel_minutes(user, r)}
 
 
+def name_words(dish: str | None) -> list[str]:
+    """"biryanis" must find "Biryani", so a plural s is dropped."""
+    return [w[:-1] if len(w) > 3 and w.lower().endswith("s") else w for w in (dish or "").split()]
+
+
 def search_restaurants(user, cuisine=None, veg_only=False, max_price=None,
-                       min_rating=None, max_eta=None, min_spice=None, limit=10):
+                       min_rating=None, max_eta=None, min_spice=None, limit=10, dish=None):
     with SessionLocal() as db:
         q = db.query(Restaurant, Dish).join(Dish, Dish.restaurant_id == Restaurant.id)
         q = q.filter(Restaurant.city == user.city)
@@ -76,6 +81,8 @@ def search_restaurants(user, cuisine=None, veg_only=False, max_price=None,
             q = q.filter(Dish.price <= max_price)
         if min_spice:
             q = q.filter(Dish.spice_level >= min_spice)
+        for word in name_words(dish):  # every word must be in the dish name
+            q = q.filter(Dish.name.ilike(f"%{word}%"))
         rows = q.all()
     found = {}
     for r, d in rows:
@@ -90,6 +97,29 @@ def search_restaurants(user, cuisine=None, veg_only=False, max_price=None,
     for item in result:
         item["matches"] = sorted(item["matches"], key=lambda m: m["price"])[:5]
     return result
+
+
+def blocked_reason(user, dish: str) -> str | None:
+    """If dishes with this name exist here but none is safe, say exactly why."""
+    with SessionLocal() as db:
+        q = db.query(Restaurant, Dish).join(Dish, Dish.restaurant_id == Restaurant.id)
+        q = q.filter(Restaurant.city == user.city)
+        for word in name_words(dish):
+            q = q.filter(Dish.name.ilike(f"%{word}%"))
+        rows = [(r, d) for r, d in q.all() if is_open(r)]
+    reasons = [unsafe_reason(user, d) for _, d in rows]
+    if not rows or not all(reasons):
+        return None
+    why = sorted(set(reasons))
+    names = sorted({d.name.split(" (")[0] for _, d in rows})
+    with SessionLocal() as db:  # real alternatives, so nobody has to guess
+        others = (db.query(Restaurant, Dish).join(Dish, Dish.restaurant_id == Restaurant.id)
+                  .filter(Restaurant.city == user.city).order_by(Dish.price).all())
+    safe = list(dict.fromkeys(d.name.split(" (")[0] for r, d in others
+                              if is_open(r) and not unsafe_reason(user, d)))[:5]
+    return (f"{user.city} has {len(rows)} '{dish}' dishes open now, but I can't add any: "
+            f"each one {' or '.join(why[:3])}. The dishes are: {', '.join(names[:5])}."
+            + (f" Safe for you: {', '.join(safe)}." if safe else ""))
 
 
 def cuisines() -> list[str]:
@@ -223,6 +253,12 @@ def _order(db, user, order_id):
 def track_order(user, order_id: int):
     with SessionLocal() as db:
         return order_view(_order(db, user, order_id))
+
+
+def list_orders(user, limit=10):
+    with SessionLocal() as db:
+        rows = db.query(Order).filter_by(user_id=user.id).order_by(Order.id.desc()).limit(limit).all()
+        return [order_view(o) for o in rows]
 
 
 def cancel_order(user, order_id: int):

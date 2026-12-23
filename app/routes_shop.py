@@ -25,9 +25,9 @@ class PlaceOrder(BaseModel):
 @router.get("/restaurants")
 def search(cuisine: str | None = None, veg_only: bool = False, max_price: int | None = None,
            min_rating: float | None = None, max_eta: int | None = None,
-           min_spice: int | None = None, user: User = Depends(current_user)):
+           min_spice: int | None = None, dish: str | None = None, user: User = Depends(current_user)):
     return services.search_restaurants(user, cuisine, veg_only, max_price,
-                                       min_rating, max_eta, min_spice)
+                                       min_rating, max_eta, min_spice, 10, dish)
 
 
 @router.get("/restaurants/{restaurant_id}/menu")
