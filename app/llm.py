@@ -26,7 +26,7 @@ async def llm(messages, tools):
                                  for c in m["tool_calls"]]} if m.get("tool_calls") else m
             for m in messages]
         try:
-            async with AsyncOpenAI(api_key=os.environ[key], base_url=url, timeout=30) as client:
+            async with AsyncOpenAI(api_key=os.environ[key], base_url=url, timeout=30, max_retries=1) as client:
                 return await client.chat.completions.create(model=model, messages=sent, tools=tools)
         except APIError as e:
             errors.append(f"{model}: {e}")

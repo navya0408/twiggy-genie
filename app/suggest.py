@@ -6,7 +6,7 @@ import httpx2
 from app.schemas import CITIES
 from app.services import IST
 
-BY_TIME = [(11, "breakfast", ["idli", "dosa", "vada"]), (16, "lunch", ["rice", "biryani", "bhature"]),
+BY_TIME = [(5, "a late-night bite", ["noodles", "rice", "biryani"]), (11, "breakfast", ["idli", "dosa", "vada"]), (16, "lunch", ["rice", "biryani", "bhature"]),
            (19, "an evening snack", ["puri", "vada pav", "dabeli"]), (24, "dinner", ["paneer", "biryani", "noodles"])]
 
 
@@ -23,10 +23,14 @@ async def weather(city):
         return None
 
 
+def meal_for(hour):
+    return next((meal, words) for end, meal, words in BY_TIME if hour < end)
+
+
 async def plan(city):
     """A sentence explaining the choice, and dish words to search for."""
     hour = datetime.now(IST).hour
-    meal, words = next((m, w) for end, m, w in BY_TIME if hour < end)
+    meal, words = meal_for(hour)
     why, sky = f"It's time for {meal}", await weather(city)
     if sky:
         temp, raining = sky

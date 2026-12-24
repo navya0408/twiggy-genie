@@ -65,3 +65,10 @@ def test_busy_model_keeps_the_pending_order(monkeypatch, server_url):
     assert "still waiting" in say("yes order but also add rice")["reply"]
     assert "placed" in say("yes order")["reply"]
     assert agent.CHECKOUT.fullmatch("order up to what is in cart")
+
+
+def test_meal_by_hour():
+    meals = {hour: suggest.meal_for(hour)[0] for hour in (0, 4, 5, 10, 12, 17, 22)}
+    assert meals[0] == meals[4] == "a late-night bite"
+    assert meals[5] == meals[10] == "breakfast" and meals[12] == "lunch"
+    assert meals[17] == "an evening snack" and meals[22] == "dinner"
