@@ -68,7 +68,7 @@ HISTORY = re.compile(r"\b(past|previous|recent|my) orders?\b|\border history\b|"
 
 
 def order_history(user):
-    orders = services.list_orders(user)
+    orders = services.list_orders(user, 10)
     if not orders:
         return "You have no orders yet."
     lines = [f"- Order #{o['order_id']}: " + ", ".join(f"{i['quantity']} x {i['name']}" for i in o["items"])
@@ -259,8 +259,10 @@ async def suggestions(mcp, user, trace):
     return f"{why} You could try:\n" + "\n".join(lines) + "\nReply with a number.", [d["id"] for d in options.values()]
 
 
-# Just "something spicy": show hot dishes without asking the LLM.
-ONLY_SPICY = re.compile(r"(?:(?:something|anything) )?spicy(?: food| khana(?: hai)?)?[.! ]*", re.I)
+# Browsing requests like the quick cards: list dishes, add nothing. "order ..." is not matched.
+ONLY_SPICY = re.compile(r"(?:(?:suggest|show)(?: me)? )?(?:(?:something|anything) )?spicy(?: food| khana(?: hai)?)?"
+                        r"(?: under (?:rs |₹)?(?P<price>\d+))?[.! ]*", re.I)
+QUICK = re.compile(r"food that arrives in (?P<eta>\d+) min(?:ute)?s?[.! ]*", re.I)
 
 
 # Cart commands that must work even when the LLM is unavailable.
@@ -315,10 +317,10 @@ def cuisine_only(message):
     return found
 
 
-async def show_options(mcp, user, trace, cuisine, seen):
+async def show_options(mcp, user, trace, cuisine, seen, extra_filters=None):
     """`cuisine` may also be "spicy"."""
-    wanted = {"min_spice": 4} if cuisine == "spicy" else {"cuisine": cuisine}
-    data, error = await call(mcp, trace, "search_restaurants", {**wanted, "max_price": user.budget})
+    wanted = {"spicy": {"min_spice": 4}, "quick": {}}.get(cuisine, {"cuisine": cuisine})
+    data, error = await call(mcp, trace, "search_restaurants", {**wanted, "max_price": user.budget, **(extra_filters or {})})
     if data is None:
         return error, []
     options = {}
@@ -362,7 +364,8 @@ Rules:
 
 
 def summary(cart, total):
-    lines = [f"- {i['quantity']} x {i['name']}: ₹{i['price'] * i['quantity']}" for i in cart["items"]]
+    lines = [f"- {i['quantity']} x {i['name']}: ₹{i['price'] * i['quantity']}"
+             + (f" ({i['note']})" if i.get("note") else "") for i in cart["items"]]
     note = "\n(This is above your usual budget.)" if cart["over_budget"] else ""
     return (f"Your cart from {cart['restaurant']}:\n" + "\n".join(lines) +
             f"\nTotal ₹{total}, about {cart['eta_minutes']} minutes.{note}\nShall I place the order? (yes/no)")
@@ -391,7 +394,12 @@ async def confirm(mcp, chat, trace, message):
         "confirmation_id": p["id"], "confirm_high_value": p["asked_twice"]})
     chat.pending = None
     if not order:
-        return f"I could not place it. {error}"
+        # Usually friends added food after the preview: show the new cart and ask again.
+        preview, _ = await call(mcp, trace, "preview_order", {})
+        if not preview:
+            return f"I could not place it. {error}"
+        chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
+        return f"Your cart changed, so nothing was ordered yet.\n{summary(preview, preview['total'])}"
     allergies.forget_temporary(chat.user_id)
     return f"Order #{order['order_id']} placed, total ₹{order['total']}."
 
@@ -484,9 +492,20 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
     with SessionLocal() as db:
         chat = db.get(Chat, user.id) or Chat(user_id=user.id, messages=[], pending=None)
     mentioned = allergies.find(message)
+    other, diet = allergies.find_other(message), allergies.find_diet(message)
+    if diet:
+        allergies.remember_diet(user.id, diet[0], diet[1])
+        for allergen in diet[2]:  # vegan also means no dairy or egg
+            mentioned.setdefault(allergen, diet[1])
     if mentioned:
         allergies.remember(user.id, mentioned)
-        user = user_from_token(token)  # reload with the new allergens
+    if other:
+        allergies.remember_other(user.id, other)
+    if mentioned or other or diet:
+        user = user_from_token(token)  # reload with the new restrictions
+    # 4. A cart emptied outside the chat leaves nothing to confirm.
+    if chat.pending and not services.view_cart(user)["items"]:
+        chat.pending = None
     # Real MCP over HTTP, delivered inside this process.
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
                                   headers={"Authorization": f"Bearer {token}"}) as http:
@@ -496,7 +515,15 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 # Numbers offered in the previous reply, if any.
                 offered = chat.messages[-1].get("options", []) if chat.messages else []
                 options, extra = [], {}
-                cuisine = "spicy" if ONLY_SPICY.fullmatch(message) else cuisine_only(message)
+                filters = {}
+                if spicy := ONLY_SPICY.fullmatch(message):
+                    cuisine = "spicy"
+                    if spicy["price"]:
+                        filters["max_price"] = int(spicy["price"])
+                elif quick := QUICK.fullmatch(message):
+                    cuisine, filters = "quick", {"max_eta": int(quick["eta"])}
+                else:
+                    cuisine = cuisine_only(message)
                 numbers = picked_numbers(message, len(offered))
                 followed = await follow_up(mcp, chat, trace, user, message)
                 old = chat.messages[-1].get("swap") if chat.messages else None
@@ -516,15 +543,21 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     reply = "I don't know your usual yet. What would you like?"
                 elif CLEAR.fullmatch(message):
                     reply = await clear_cart(mcp, chat, trace, user)
-                elif ((CHECKOUT.fullmatch(message) or YES.fullmatch(message)) and not chat.pending
+                elif (((CHECKOUT.fullmatch(message) and not (chat.pending and message.lower().startswith("place")))
+                       or (YES.fullmatch(message) and not chat.pending))
                       and services.view_cart(user)["items"]):  # shows the preview, never orders
                     preview, error = await call(mcp, trace, "preview_order", {})
                     if preview:
                         chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
                     reply = summary(preview, preview["total"]) if preview else error
+                elif chat.pending and TAKE.fullmatch(message):
+                    preview, error = await call(mcp, trace, "preview_order", {})
+                    reply = summary(preview, preview["total"]) if preview else error
+                    chat.pending = preview and {"id": preview["confirmation_id"], "total": preview["total"],
+                                                "asked_twice": False}
                 elif followed:
                     reply = followed
-                elif SUGGEST.search(message) and not re.search(r"\b(from|order)\b", message, re.I):
+                elif SUGGEST.search(message) and not cuisine and not re.search(r"\b(from|order)\b", message, re.I):
                     chat.pending = None
                     reply, options = await suggestions(mcp, user, trace)
                 elif old and len(numbers) == 1 and not message.lower().startswith("add"):
@@ -537,11 +570,10 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     reply = order_history(user)
                 elif cuisine:
                     seen = {i for m in chat.messages for i in m.get("options", [])}
-                    reply, options = await show_options(mcp, user, trace, cuisine, seen)
+                    reply, options = await show_options(mcp, user, trace, cuisine, seen, filters)
                     if chat.pending:
                         reply += f"\n(Your earlier cart is still waiting: yes orders it, ₹{chat.pending['total']}.)"
-                elif chat.pending and (YES.fullmatch(message) or NO.fullmatch(message)
-                                       or TAKE.fullmatch(message)):
+                elif chat.pending and (YES.fullmatch(message) or NO.fullmatch(message)):
                     reply = await confirm(mcp, chat, trace, message)
                 else:
                     had_pending = bool(chat.pending)
@@ -555,8 +587,8 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     chat.pending = waiting
                     reply += " Your cart is still waiting: say yes to order it as shown."
     reply = reply.replace("**", "")
-    if mentioned:
-        reply = f"Noted, I will avoid: {', '.join(sorted(mentioned))}.\n{reply}"
+    if avoiding := sorted(set(mentioned) | other):
+        reply = f"Noted, I will avoid: {', '.join(avoiding)}.\n{reply}"
     chat.messages = [*chat.messages, {"role": "user", "content": message},
                      {"role": "assistant", "content": reply, "options": options,
                       **{k: extra[k] for k in ("swap", "usual") if k in extra}}][-20:]

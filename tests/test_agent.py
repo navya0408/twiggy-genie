@@ -219,7 +219,28 @@ def test_offers_the_usual_and_still_needs_yes(monkeypatch, server_url):
     client.post("/api/orders", json={"confirmation_id": say_id}, headers=h)
     assert "Your usual from Test: 2 x T-A" in say("hi")["reply"]
     assert say("order")["awaiting_confirmation"] and len(client.get("/api/orders", headers=h).json()) == 1
-    assert "placed" in say("order the above one")["reply"]
+    assert "placed" not in say("that one")["reply"]
+    assert "placed" in say("yes")["reply"]
     assert "usual from Test" in say("my usual from Test's")["reply"]
     stream = httpx2.post(f"{server_url}/api/chat/stream", json={"message": "no"}, headers=h, timeout=30).text
     assert "event: token" in stream and "event: reply" in stream
+
+
+def test_only_a_clear_yes_places_an_order(monkeypatch, server_url):
+    seed()
+    token = client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"]
+    h = auth(token)
+
+    async def no_llm(messages, tools):
+        raise AssertionError("not needed")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=h, timeout=30).json()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)
+    say("checkout")
+    for message in ("that one", "add it"):
+        assert say(message)["awaiting_confirmation"]
+        assert client.get("/api/orders", headers=h).json() == []
+    client.post("/api/cart", json={"dish_id": "T-A", "quantity": -1}, headers=h)  # cart cleared
+    r = say("show me some sweets")  # nothing is left to confirm
+    assert not r["awaiting_confirmation"] and "still waiting" not in r["reply"]

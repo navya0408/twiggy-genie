@@ -6,8 +6,8 @@ import httpx2
 from app.schemas import CITIES
 from app.services import IST
 
-BY_TIME = [(5, "a late-night bite", ["noodles", "rice", "biryani"]), (11, "breakfast", ["idli", "dosa", "vada"]), (16, "lunch", ["rice", "biryani", "bhature"]),
-           (19, "an evening snack", ["puri", "vada pav", "dabeli"]), (24, "dinner", ["paneer", "biryani", "noodles"])]
+BY_TIME = [(5, "a late-night bite", ["noodles", "rice", "biryani"]), (11, "breakfast", ["idli", "dosa", "vada"]), (16, "lunch", ["biryani", "lemon rice", "jeera rice", "fried rice", "paneer", "bhature"]),
+           (19, "an evening snack", ["puri", "vada pav", "dabeli"]), (24, "dinner", ["paneer", "biryani", "noodles", "fried rice", "manchurian", "bhature"])]
 
 
 async def weather(city):

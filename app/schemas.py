@@ -49,4 +49,10 @@ class Login(BaseModel):
 
 
 class Signup(Login, Profile):
-    pass
+    name: str = Field("", max_length=50)
+    other_allergies: str = Field("", max_length=200)  # comma separated
+
+
+class ProfileEdit(Profile):
+    name: str | None = Field(None, max_length=50)  # None means "leave as it is"
+    other_allergies: str | None = Field(None, max_length=200)

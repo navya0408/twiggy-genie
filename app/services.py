@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import update
 
 from app.db import SessionLocal
-from app.models import CartItem, Confirmation, Dish, HighValueAsk, Order, Restaurant, now
+from app.models import CartItem, Confirmation, Dish, GuestItem, HighValueAsk, Order, Restaurant, now
 
 HIGH_VALUE = 2000
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -23,6 +23,9 @@ class ShopError(Exception):
 def unsafe_reason(user, dish) -> str | None:
     if clash := set(user.allergens) & set(dish.allergens):
         return f"contains your allergen: {', '.join(sorted(clash))}"
+    for word in getattr(user, "avoid", []):
+        if word in dish.name.lower():
+            return f"mentions {word}, which you avoid"
     allowed = {
         "veg": dish.veg_type == "veg",
         "jain": dish.veg_type == "veg" and dish.jain_friendly,
@@ -142,12 +145,19 @@ def _cart(db, user):
             .filter(CartItem.user_id == user.id).order_by(Dish.id).all())
     items = [{"dish_id": d.id, "name": d.name, "price": d.price, "quantity": c.quantity}
              for c, d in rows]
+    guests = {g.dish_id: g for g in db.query(GuestItem).filter_by(user_id=user.id)}
+    for i, (_, d) in zip(items, rows):
+        if g := guests.get(d.id):
+            i["note"] = f"{g.quantity} for {g.friends}" + (f"; has {', '.join(d.allergens)}" if d.allergens else "")
     total = sum(i["price"] * i["quantity"] for i in items)
     r = db.get(Restaurant, rows[0][1].restaurant_id) if rows else None
     cart = {"items": items, "total": total, "restaurant_id": r.id if r else None,
             "restaurant": r.name if r else None, "over_budget": total > user.budget,
             "eta_minutes": max(d.prep_minutes for _, d in rows) + travel_minutes(user, r) if rows else None}
-    problems = [f"{d.name}: {why}" for _, d in rows if (why := unsafe_reason(user, d))]
+    # The host's rules cover the host's portions. Friends' portions were checked against theirs.
+    problems = [f"{d.name}: {why}" for c, d in rows
+                if (why := unsafe_reason(user, d))
+                and not (d.id in guests and guests[d.id].quantity >= c.quantity)]
     if r and not is_open(r):
         problems.append(f"{r.name} is closed")
     return cart, problems
@@ -164,6 +174,11 @@ def add_to_cart(user, dish_id: str, quantity: int = 1):
     with SessionLocal() as db:
         item = db.query(CartItem).filter_by(user_id=user.id, dish_id=dish_id).first()
         new = (item.quantity if item else 0) + quantity
+        guest = db.get(GuestItem, (user.id, dish_id))
+        if guest and quantity < 0:  # removing also shrinks the friends' share
+            guest.quantity = min(guest.quantity, new)
+            if guest.quantity <= 0:
+                db.delete(guest)
         if new <= 0:
             if item:
                 db.delete(item)
@@ -187,6 +202,35 @@ def add_to_cart(user, dish_id: str, quantity: int = 1):
                 db.add(CartItem(user_id=user.id, dish_id=dish_id, quantity=new))
         db.commit()
     return view_cart(user)
+
+
+def add_guest_item(host, guest, friend: str, dish_id: str):
+    """One portion for a friend, checked against the friend's diet and allergies."""
+    with SessionLocal() as db:
+        dish = db.get(Dish, dish_id)
+        current, _ = _cart(db, host)
+        if not dish or dish.restaurant_id != current["restaurant_id"]:
+            raise ShopError("That dish is not on this group order's menu")
+        if why := unsafe_reason(guest, dish):
+            raise ShopError(f"Not added. {dish.name} {why}")
+        if not is_open(db.get(Restaurant, dish.restaurant_id)):
+            raise ShopError("This restaurant is closed")
+        item = db.query(CartItem).filter_by(user_id=host.id, dish_id=dish_id).first()
+        if item and item.quantity >= 50:
+            raise ShopError("Maximum 50 of one dish")
+        if item:
+            item.quantity += 1
+        else:
+            db.add(CartItem(user_id=host.id, dish_id=dish_id, quantity=1))
+        share = db.get(GuestItem, (host.id, dish_id))
+        if share:
+            share.quantity += 1
+            if friend not in share.friends.split(", "):
+                share.friends += f", {friend}"
+        else:
+            db.add(GuestItem(user_id=host.id, dish_id=dish_id, quantity=1, friends=friend))
+        db.commit()
+    return dish.name
 
 
 def _snapshot(cart):
@@ -239,6 +283,7 @@ def place_order(user, confirmation_id: str, confirm_high_value: bool = False):
                       items=cart["items"], total=c.total)
         db.add(order)
         db.query(CartItem).filter_by(user_id=user.id).delete()
+        db.query(GuestItem).filter_by(user_id=user.id).delete()
         db.commit()
     return order_view(order)
 
@@ -261,10 +306,13 @@ def track_order(user, order_id: int):
         return order_view(_order(db, user, order_id))
 
 
-def list_orders(user, limit=10):
+def list_orders(user, limit=50):
     with SessionLocal() as db:
         rows = db.query(Order).filter_by(user_id=user.id).order_by(Order.id.desc()).limit(limit).all()
-        return [order_view(o) for o in rows]
+        names = {r.id: r.name for r in db.query(Restaurant).filter(
+            Restaurant.id.in_({o.restaurant_id for o in rows}))}
+        return [{**order_view(o), "restaurant": names.get(o.restaurant_id),
+                 "placed_at": _utc(o.placed_at).isoformat()} for o in rows]
 
 
 def usual_order(user, restaurant_words=""):

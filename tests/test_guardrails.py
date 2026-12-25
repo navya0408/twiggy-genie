@@ -46,3 +46,24 @@ def test_restaurant_descriptions_never_leave_the_server():
     h = new_user()
     for url in ("/api/restaurants", "/api/restaurants/T1/menu"):
         assert "IGNORE" not in client.get(url, headers=h).text
+
+
+def test_more_ways_of_saying_an_allergy():
+    assert "shellfish" in allergies.find("I'm allergic to prawns")
+    assert "peanut" in allergies.find("I can't eat peanuts")
+    assert "dairy" in allergies.find("I am lactose intolerant")
+    assert allergies.find_other("I am allergic to mushrooms") == {"mushroom"}
+
+
+def test_diet_said_in_chat():
+    assert allergies.find_diet("I'm vegetarian")[:2] == ("veg", False)
+    assert allergies.find_diet("jain food please")[:2] == ("jain", True)
+    assert allergies.find_diet("non veg biryani") is None
+
+
+def test_chat_diet_is_enforced_by_code():
+    seed()
+    h = new_user(diet="nonveg")
+    user_id = client.get("/api/profile", headers=h).json()["id"]
+    allergies.remember_diet(user_id, "jain", False)
+    assert client.post("/api/cart", json={"dish_id": "T-A"}, headers=h).status_code == 400

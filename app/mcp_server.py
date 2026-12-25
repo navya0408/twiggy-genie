@@ -51,6 +51,7 @@ class Item(BaseModel):
     name: str
     price: int
     quantity: int
+    note: str | None = None  # set when friends added some of it
 
 
 class Cart(BaseModel):

@@ -10,17 +10,21 @@ def test_hinglish_rules():
     assert agent.is_vague("kuch accha khana chahiye")
 
 
-def test_friend_adds_safe_items_to_host_cart():
+def test_friends_follow_their_own_rules_not_the_hosts():
     seed()
     host = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune",
                                                      "allergens": ["peanut"]}).json()["token"])
     client.post("/api/cart", json={"dish_id": "T-A"}, headers=host)
     code = client.post("/api/group", headers=host).json()["code"]
-    assert "T-B" not in [d["id"] for d in client.get(f"/api/group/{code}").json()["dishes"]]
-    add = lambda dish: client.post(f"/api/group/{code}/items", json={"friend": "Ravi", "dish_id": dish})
-    assert add("T-B").status_code == 400  # host is allergic to peanut
-    assert add("T-A").status_code == 200
-    assert client.get("/api/cart", headers=host).json()["items"][0]["quantity"] == 2
+    add = lambda dish, **own: client.post(f"/api/group/{code}/items",
+                                          json={"friend": "Ravi", "dish_id": dish, **own})
+    assert add("T-B", allergens=["peanut"]).status_code == 400  # the friend's own allergy
+    assert add("T-B").status_code == 200  # friend has none, though the host does
+    preview = client.post("/api/orders/preview", headers=host)
+    assert preview.status_code == 200
+    assert any("Ravi" in i.get("note", "") for i in preview.json()["items"])
+    # The host still cannot take an unsafe portion for themselves.
+    assert client.post("/api/cart", json={"dish_id": "T-B"}, headers=host).status_code == 400
 
 
 def test_voice_transcripts():
@@ -72,3 +76,73 @@ def test_meal_by_hour():
     assert meals[0] == meals[4] == "a late-night bite"
     assert meals[5] == meals[10] == "breakfast" and meals[12] == "lunch"
     assert meals[17] == "an evening snack" and meals[22] == "dinner"
+
+
+def test_other_allergy_blocks_dishes_by_name():
+    seed()
+    body = {"email": "av@b.com", "password": "password123", "diet": "veg", "city": "Pune",
+            "other_allergies": "T-As"}
+    token = client.post("/api/auth/signup", json=body).json()["token"]
+    r = client.post("/api/cart", json={"dish_id": "T-A"}, headers=auth(token))
+    assert r.status_code == 400 and "avoid" in r.json()["detail"]
+
+
+def test_checkout_sees_food_friends_added_without_the_llm(monkeypatch, server_url):
+    import httpx2
+    seed()
+    host = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"])
+
+    async def down(messages, tools):
+        raise agent.LLMBusy
+
+    monkeypatch.setattr(agent, "llm", down)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=host, timeout=30).json()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=host)
+    say("checkout")
+    code = client.post("/api/group", headers=host).json()["code"]
+    client.post(f"/api/group/{code}/items", json={"friend": "Ravi", "dish_id": "T-A"})
+    changed = say("yes")
+    assert "cart changed" in changed["reply"] and "Ravi" in changed["reply"]
+    assert "2 x T-A" in say("checkout")["reply"]
+    assert "placed" in say("yes")["reply"]
+
+
+def test_order_history_page_data():
+    seed()
+    h = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"])
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)
+    cid = client.post("/api/orders/preview", headers=h).json()["confirmation_id"]
+    client.post("/api/orders", json={"confirmation_id": cid}, headers=h)
+    order = client.get("/api/orders", headers=h).json()[0]
+    assert order["restaurant"] == "Test" and order["placed_at"] and order["status"] == "PLACED"
+
+
+def test_profile_saves_name_and_other_allergies():
+    h = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"])
+    body = {"diet": "veg", "city": "Pune", "name": "Asha", "other_allergies": "Mushrooms, mango"}
+    saved = client.put("/api/profile", json=body, headers=h).json()
+    assert saved["name"] == "Asha" and "mushroom" in saved["other_allergies"]
+    kept = client.put("/api/profile", json={"diet": "veg", "city": "Pune"}, headers=h).json()
+    assert kept["name"] == "Asha" and "mango" in kept["other_allergies"]
+
+
+def test_quick_cards_browse_without_adding(monkeypatch, server_url):
+    import httpx2
+    seed()
+    h = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune"}).json()["token"])
+
+    async def no_llm(messages, tools):
+        raise AssertionError("cards need no LLM")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    for message in ("Spicy food under 300", "Food that arrives in 90 minutes"):
+        httpx2.post(f"{server_url}/api/chat", json={"message": message}, headers=h, timeout=30)
+        assert client.get("/api/cart", headers=h).json()["items"] == []
+    assert not agent.ONLY_SPICY.fullmatch("order something spicy under 300")
+
+
+def test_suggest_respects_the_taste_asked_for():
+    seed()
+    assert agent.cuisine_only("suggest something sweet") == "Desserts"
+    assert agent.ONLY_SPICY.fullmatch("suggest something spicy")
+    assert agent.cuisine_only("suggest something") is None

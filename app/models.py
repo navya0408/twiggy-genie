@@ -106,3 +106,34 @@ class ChatAllergen(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     allergen: Mapped[str] = mapped_column(primary_key=True)
     temporary: Mapped[bool]  # "no peanuts" lasts one order; "allergic to" stays
+
+
+class AvoidWord(Base):
+    """An allergy the menu data does not track; dishes named after it are blocked."""
+    __tablename__ = "avoid_words"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    word: Mapped[str] = mapped_column(primary_key=True)
+
+
+class GuestItem(Base):
+    """How much of a cart dish friends added for themselves in a group order."""
+    __tablename__ = "guest_items"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    dish_id: Mapped[str] = mapped_column(primary_key=True)
+    quantity: Mapped[int]
+    friends: Mapped[str]
+
+
+class UserName(Base):
+    """Kept in its own table, so existing databases need no migration."""
+    __tablename__ = "user_names"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    name: Mapped[str]
+
+
+class ChatDiet(Base):
+    """A stricter diet said in chat. It never loosens the profile's diet."""
+    __tablename__ = "chat_diets"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    diet: Mapped[str]
+    temporary: Mapped[bool]

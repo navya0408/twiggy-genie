@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.db import SessionLocal
-from app.models import ChatAllergen, User
+from app.models import AvoidWord, ChatAllergen, ChatDiet, User
 
 SECRET = os.getenv("JWT_SECRET", "")
 if len(SECRET) < 32:
@@ -28,12 +28,23 @@ def user_from_token(token: str) -> User | None:
         data = jwt.decode(token, SECRET, algorithms=["HS256"])
     except jwt.InvalidTokenError:  # forged, broken or expired
         return None
+    return load_user(int(data["sub"]))
+
+
+def load_user(user_id: int) -> User | None:
+    """A user with every restriction attached: profile, chat and other allergies."""
     with SessionLocal() as db:
-        user = db.get(User, int(data["sub"]))
-        if user:  # allergens mentioned in chat apply to the API and MCP too
+        user = db.get(User, user_id)
+        if user:
             extra = db.query(ChatAllergen).filter_by(user_id=user.id).all()
+            avoid = db.query(AvoidWord).filter_by(user_id=user.id).all()
             db.expunge(user)
             user.allergens = sorted(set(user.allergens) | {a.allergen for a in extra})
+            user.avoid = [a.word for a in avoid]
+            said = db.get(ChatDiet, user.id)
+            strictness = ["nonveg", "eggetarian", "veg", "jain"]
+            if said and strictness.index(said.diet) > strictness.index(user.diet):
+                user.diet = said.diet
         return user
 
 
