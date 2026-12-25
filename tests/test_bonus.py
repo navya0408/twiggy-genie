@@ -146,3 +146,21 @@ def test_suggest_respects_the_taste_asked_for():
     assert agent.cuisine_only("suggest something sweet") == "Desserts"
     assert agent.ONLY_SPICY.fullmatch("suggest something spicy")
     assert agent.cuisine_only("suggest something") is None
+
+
+def test_statements_and_budget_replies_add_nothing(monkeypatch, server_url):
+    import httpx2
+    seed()
+    h = auth(client.post("/api/eval/token", json={"diet": "veg", "city": "Pune", "budget": 50}).json()["token"])
+
+    async def no_llm(messages, tools):
+        raise AssertionError("handled by code")
+
+    monkeypatch.setattr(agent, "llm", no_llm)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=h, timeout=30).json()
+    assert "Profile page" in say("I'm non-vegetarian")["reply"]
+    assert "peanut" in say("by the way i have peanut allergy")["reply"]
+    assert "out of budget" in say("indian")["reply"]
+    assert "1. " in say("out of budget ok")["reply"]
+    assert client.get("/api/cart", headers=h).json()["items"] == []
+    assert agent.CLEAR.fullmatch("clear") and agent.about_me(None, "i am hungry") is None

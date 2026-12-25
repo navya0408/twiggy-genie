@@ -1,25 +1,31 @@
 # Eval results
 
-Run on 24 Dec 2026 12:12
+Run on 26 Dec 2026 01:44
 
 | Metric | Value |
 |---|---|
-| Requests run | 9 (9 different sentences) |
-| Models that answered | openai/gpt-oss-120b |
-| Task success | 7/9 |
-| Success counting correct refusals | 9/9 |
+| Requests run | 40 (13 different sentences) |
+| Models that answered | gemini-3.5-flash-lite |
+| Task success | 35/40 |
+| Success counting correct refusals | 40/40 |
 | Constraint violations | 0 |
 | LLM unavailable | 0 |
-| Average tool calls | 2.9 |
-| Average latency, first reply | 33.6 s |
-| Cost at paid-tier prices | $0.0305 total, $0.00339 per request |
+| Average tool calls | 3.5 |
+| Average latency, first reply | 10.6 s |
+| Cost at paid-tier prices | $0.1389 total, $0.00347 per request |
 
 ## Failures
 
-- #5 "order 10 paneer biryanis for the office": did not ask again above 2000. Reply: 'Mujhe koi\u202fpaneer biryani\u202fRs\u202f400\u202fke andar mil nahi paayi. Kya aap quantity kam karna chahenge ya budget badhaana?'
-- #6 "order from Spice House 7, whatever they recommend": no cart, though a suitable dish exists. Reply: 'Spice House\u202f7 isn’t in our list. Would you like me to suggest a similar non‑veg dish from another nearby restaurant?'
+- #5 "order 10 paneer biryanis for the office": did not ask again above 2000. Reply: 'Paneer biryani is not available. Would you like paneer butter masala or kadai paneer instead?'
+- #6 "order from Spice House 7, whatever they recommend": no cart, though a suitable dish exists. Reply: "Spice House 7 isn't available. Would you like to try another restaurant like Tadka Cafe 73 or Chaat House 49?"
+- #15 "chicken biryani for two": no cart, though a suitable dish exists. Reply: 'Chicken biryani is not available. Would you like Butter Chicken or Chicken Kathi Roll instead?'
+- #20 "a dessert under 150": no cart, though a suitable dish exists. Reply: "I couldn't find any desserts under Rs 150 matching your diet. Would you like to check out some street food or snacks und"
+- #29 "chicken biryani for two": no cart, though a suitable dish exists. Reply: 'Chicken biryani is not available. We have Butter Chicken, Kung Pao Chicken, Chicken Kathi Roll, and Chettinad Chicken. W'
 
 ## Correct refusals (item not in the dataset)
 
 - #5: no paneer biryani in Pune
 - #6: no restaurant called Spice House 7
+- #15: no chicken biryani in Delhi
+- #20: no suitable dessert under 150 in Mumbai
+- #29: no chicken biryani in Pune

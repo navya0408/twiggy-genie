@@ -178,7 +178,7 @@ export default function Chat({ token, onLogout }) {
   return (
     <div className="shell">
       <nav className="side">
-        <div className="brand"><span className="logo">T</span><strong>Twiggy Genie</strong></div>
+        <div className="brand"><strong>Twiggy Genie</strong></div>
         {[["chat", "chat", "AI Chat"], ["orders", "bag", "My Orders"], ["profile", "user", "Profile"]].map(([v, icon, label]) => (
           <button key={v} className={view === v ? "nav on" : "nav"} onClick={() => setView(v)}><Icon name={icon} />{label}</button>
         ))}
