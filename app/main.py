@@ -65,7 +65,7 @@ def shop_error(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     # Deliberately no database query, so Neon can sleep.
     return {"status": "ok"}
