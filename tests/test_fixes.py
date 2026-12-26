@@ -64,3 +64,40 @@ def test_price_limit_is_checked_on_the_cart(monkeypatch, server_url):
 def test_talking_about_a_friend_adds_nothing():
     assert "stay as they are" in agent.about_me(None, "My friend is veg but I am not")
     assert agent.about_me(None, "order veg food for my friend") is None
+
+
+def test_more_phrases_and_own_diet():
+    assert set(allergies.find("I have a peanut butter allergy")) == {"peanut", "dairy"}
+    assert "peanut" in allergies.find("mujhe mungfali se allergy hai")
+    assert "peanut" in allergies.find("peanuts make me sick")
+    assert allergies.find_diet("I am jain like my mother")[0] == "jain"
+    assert allergies.find_diet("My friend is veg but I am not") is None
+
+
+def test_cancel_with_a_waiting_cart_keeps_the_placed_order(server_url):
+    seed()
+    h = user()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)
+    cid = client.post("/api/orders/preview", headers=h).json()["confirmation_id"]
+    client.post("/api/orders", json={"confirmation_id": cid}, headers=h)
+    say = lambda m: httpx2.post(f"{server_url}/api/chat", json={"message": m}, headers=h, timeout=30).json()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)
+    say("checkout")
+    r = say("cancel my order")
+    assert not r["awaiting_confirmation"] and "not ordered" in r["reply"]
+    assert client.get("/api/orders", headers=h).json()[0]["status"] == "PLACED"
+
+
+def test_price_limit_ignores_what_was_already_in_the_cart(monkeypatch, server_url):
+    seed()
+    h = user()
+    client.post("/api/cart", json={"dish_id": "T-A"}, headers=h)  # 300 already
+    script = [fake("add_to_cart", {"dish_id": "T-A"}), fake(text="ok")]
+
+    async def fake_llm(messages, tools):
+        return script.pop(0)
+
+    monkeypatch.setattr(agent, "llm", fake_llm)
+    r = httpx2.post(f"{server_url}/api/chat", json={"message": "add one more under 350"},
+                    headers=h, timeout=30).json()
+    assert r["awaiting_confirmation"]

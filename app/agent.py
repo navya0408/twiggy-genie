@@ -288,7 +288,7 @@ ANY_BUDGET = re.compile(r"(?:(?:out of|over|above) (?:my |the )?budget|any (?:pr
 def about_me(user, message):
     """The reply to a statement about diet or allergies, else None."""
     # "My friend is veg but I am not": information, not a request for food.
-    if (allergies.OTHERS.search(message) and re.search(r"\b(veg|vegetarian|vegan|jain|allerg\w*)\b", message, re.I)
+    if (allergies.OTHERS.search(message) and not allergies.OWN_DIET.search(message) and re.search(r"\b(veg|vegetarian|vegan|jain|allerg\w*)\b", message, re.I)
             and not WANTS.search(message)):
         return "Got it. Your own diet and allergies stay as they are. What would you like to eat?"
     if not ABOUT_ME.fullmatch(message) or WANTS.search(message):
@@ -530,8 +530,9 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
         preview, _ = await call(mcp, trace, "preview_order", {})
     if preview and changed:  # check the cart itself before asking for "yes"
         over = []
-        if preview["total"] > wanted.get("max_price", preview["total"]):
-            over.append(f"₹{preview['total']} is over your ₹{wanted['max_price']} limit")
+        added = sum(max(0, i["quantity"] - before.get(i["dish_id"], 0)) * i["price"] for i in preview["items"])
+        if added > wanted.get("max_price", added):
+            over.append(f"₹{added} is over your ₹{wanted['max_price']} limit")
         if preview["eta_minutes"] > wanted.get("max_eta", preview["eta_minutes"]):
             over.append(f"{preview['eta_minutes']} minutes is longer than {wanted['max_eta']}")
         if over:
@@ -570,7 +571,7 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
     with SessionLocal() as db:
         chat = db.get(Chat, user.id) or Chat(user_id=user.id, messages=[], pending=None)
     mentioned = allergies.find(message)
-    if not mentioned and allergies.wants_meat(message):
+    if allergies.wants_meat(message):
         allergies.forget_temporary_diet(user.id)
         user = user_from_token(token)
     other, diet = allergies.find_other(message), allergies.find_diet(message)
@@ -654,7 +655,13 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     chat.pending = None
                     reply = await add_picks(mcp, chat, trace, offered, numbers)
                 elif (asked_cancel := CANCEL.fullmatch(message)) and not (chat.pending and NO.fullmatch(message)):
-                    reply = await cancel(mcp, chat, trace, user, asked_cancel["id"])
+                    if chat.pending and not asked_cancel["id"]:
+                        chat.pending = None
+                        allergies.forget_temporary(user.id)
+                        reply = ("Okay, I have not ordered the waiting cart. It is still saved. To cancel an "
+                                 "order already placed, say 'cancel order' with its number.")
+                    else:
+                        reply = await cancel(mcp, chat, trace, user, asked_cancel["id"])
                 elif HISTORY.search(message) and not EDITS.search(message):
                     reply = order_history(user)
                 elif cuisine:

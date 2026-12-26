@@ -4,7 +4,7 @@ import re
 from app.db import SessionLocal
 from app.models import AvoidWord, ChatAllergen, ChatDiet
 
-WORDS = {"tree nut": ["tree_nut"], "peanut": ["peanut"], "nut": ["peanut", "tree_nut"],
+WORDS = {"peanut butter": ["peanut", "dairy"], "tree nut": ["tree_nut"], "peanut": ["peanut"], "nut": ["peanut", "tree_nut"],
          "dairy": ["dairy"], "milk": ["dairy"], "gluten": ["gluten"], "soya": ["soy"], "soy": ["soy"],
          "egg": ["egg"], "shellfish": ["shellfish"],
          "mungfali": ["peanut"], "doodh": ["dairy"], "anda": ["egg"],  # Hinglish
@@ -16,7 +16,8 @@ WORDS = {"tree nut": ["tree_nut"], "peanut": ["peanut"], "nut": ["peanut", "tree
 TERM = rf"\b(?:{'|'.join(WORDS)})s?\b"
 TERMS = rf"{TERM}(?:(?:\s*,\s*|\s+(?:and|or|&)\s+){TERM})*"
 LASTING = re.compile(rf"(?:allerg(?:ic|y) to|intolerant to|(?:can'?t|cannot|can not|don'?t|do not) (?:eat|have|drink))"
-                     rf"\s+(?:any\s+)?({TERMS})|({TERMS})\s+(?:allerg|intoleran)", re.I)
+                     rf"\s+(?:any\s+)?({TERMS})|({TERMS})\s+(?:allerg|intoleran)"
+                     rf"|({TERMS})\s+se\s+allerg|({TERMS})\s+(?:makes?|gives?) me (?:sick|ill)", re.I)
 ONE_ORDER = re.compile(rf"\b(?:no|without|bina)\s+({TERMS})|\b({TERM})[- ]free|\b({TERMS})\s+(?:nahi|mat)\b", re.I)
 
 
@@ -62,7 +63,7 @@ def forget_temporary_diet(user_id: int):
 def find_diet(message: str):
     """(diet, temporary, extra allergens) or None."""
     clauses = re.split(r"[,.;]|\bbut\b|\band i\b", message)
-    message = ". ".join(c for c in clauses if not OTHERS.search(c))
+    message = ". ".join(c for c in clauses if OWN_DIET.search(c) or not OTHERS.search(c))
     own = OWN_DIET.search(message)
     match = own or ANY_DIET.search(message)
     if not match:
