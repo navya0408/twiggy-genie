@@ -58,11 +58,11 @@ Open http://localhost:8000. To rebuild the web app: `cd frontend && npm install 
 | M4 Genie agent | Done | Multi-turn edits, asks when vague, confirms first |
 | M5 Guardrails | Done | Enforced in code |
 | M6 Evals | Done | Results below |
-| G1 Streaming and trace | Partial | Tool steps stream live; the reply is revealed word by word after it is generated |
+| G1 Streaming and trace | Done | Tool steps and model replies stream live; code-written replies are revealed word by word |
 | G2 Preference memory | Done | "Your usual from …?" |
 | G3 Live tracking | Done | Server-sent events |
 | Bonus: voice | Done | Browser speech API, Chrome or Edge |
-| Bonus: Hinglish | Partial | Common phrases; many replies are in English |
+| Bonus: Hinglish | Done | Understands common phrases and replies in Hinglish |
 | Bonus: group orders | Done | Each friend chooses their own diet and allergies |
 | Bonus: time and weather | Done | Say "suggest something" (weather from Open-Meteo) |
 
