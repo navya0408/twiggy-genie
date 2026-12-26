@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from app.agent import run_turn
+from app.llm_stream import TOKEN_SINK
 from app.auth import bearer, current_user
 from app.db import SessionLocal
 from app.models import Chat, User
@@ -49,10 +50,17 @@ async def stream(body: Message, request: Request, user: User = Depends(current_u
     queue = asyncio.Queue()
 
     async def work():
+        streamed = []
+
+        def sink(text):  # words from the model, as it writes them
+            streamed.append(text)
+            queue.put_nowait(event("token", text))
+
+        TOKEN_SINK.set(sink)
         try:
             result = await run_turn(request.app, user, creds.credentials, body.message, LiveTrace(queue))
             result["usage"].pop("models", None)  # a set cannot be sent as JSON
-            for part in re.findall(r"\S+\s*", result["reply"]):  # show the reply word by word
+            for part in ([] if streamed else re.findall(r"\S+\s*", result["reply"])):  # replies written by code
                 queue.put_nowait(event("token", part))
                 await asyncio.sleep(0.02)
             queue.put_nowait(event("reply", result))

@@ -3,6 +3,8 @@ import os
 
 from openai import APIError, AsyncOpenAI
 
+from app.llm_stream import TOKEN_SINK, stream_completion
+
 PROVIDERS = [
     ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/",
      os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")),
@@ -26,7 +28,15 @@ async def llm(messages, tools):
                                  for c in m["tool_calls"]]} if m.get("tool_calls") else m
             for m in messages]
         try:
-            async with AsyncOpenAI(api_key=os.environ[key], base_url=url, timeout=30, max_retries=1) as client:
+            async with AsyncOpenAI(api_key=os.environ[key], base_url=url, timeout=30) as client:
+                sink = TOKEN_SINK.get()
+                if sink and os.getenv("STREAM_LLM", "1") == "1":
+                    try:
+                        return await stream_completion(client, sink, model=model, messages=sent, tools=tools)
+                    except APIError:
+                        raise  # limit or outage: move to the next provider
+                    except Exception as e:  # unexpected stream shape: ask again without streaming
+                        print("stream failed, retrying without it:", type(e).__name__)
                 return await client.chat.completions.create(model=model, messages=sent, tools=tools)
         except APIError as e:
             errors.append(f"{model}: {e}")

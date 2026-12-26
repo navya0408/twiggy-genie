@@ -10,7 +10,7 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from app import allergies, services, suggest
+from app import allergies, hinglish, services, suggest
 from app.auth import user_from_token
 from app.db import SessionLocal
 from app.llm import LLMBusy, llm
@@ -506,7 +506,8 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
 
 
 async def run_turn(app, user, token: str, message: str, trace: list | None = None) -> dict:
-    message, usage = in_english(message.strip()), {"input": 0, "output": 0}
+    said = message.strip()  # the user's own words, to choose the reply language
+    message, usage = in_english(said), {"input": 0, "output": 0}
     trace = [] if trace is None else trace
     with SessionLocal() as db:
         chat = db.get(Chat, user.id) or Chat(user_id=user.id, messages=[], pending=None)
@@ -613,10 +614,14 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                     chat.pending = waiting
                     reply += " Your cart is still waiting: say yes to order it as shown."
     reply = reply.replace("**", "")
+    before = bool(chat.messages) and chat.messages[-1].get("hinglish", False)
+    in_hinglish = hinglish.is_hinglish(said, before)
     if avoiding := sorted(set(mentioned) | other):
         reply = f"Noted, I will avoid: {', '.join(avoiding)}.\n{reply}"
+    if in_hinglish:
+        reply = hinglish.translate(reply)
     chat.messages = [*chat.messages, {"role": "user", "content": message},
-                     {"role": "assistant", "content": reply, "options": options,
+                     {"role": "assistant", "content": reply, "options": options, "hinglish": in_hinglish,
                       **{k: extra[k] for k in ("swap", "usual", "cuisine") if k in extra}}][-20:]
     with SessionLocal() as db:
         db.merge(chat)
