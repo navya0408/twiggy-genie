@@ -287,11 +287,56 @@ ANY_BUDGET = re.compile(r"(?:(?:out of|over|above) (?:my |the )?budget|any (?:pr
 
 def about_me(user, message):
     """The reply to a statement about diet or allergies, else None."""
+    # "My friend is veg but I am not": information, not a request for food.
+    if (allergies.OTHERS.search(message) and re.search(r"\b(veg|vegetarian|vegan|jain|allerg\w*)\b", message, re.I)
+            and not WANTS.search(message)):
+        return "Got it. Your own diet and allergies stay as they are. What would you like to eat?"
     if not ABOUT_ME.fullmatch(message) or WANTS.search(message):
         return None
     if re.search(r"non[- ]?veg", message, re.I) and user.diet != "nonveg":
         return f"Your profile is set to {user.diet}, so I only show {user.diet} food. You can change it on the Profile page."
     return "I'll keep that in mind. What would you like to eat?"
+
+
+# "cancel my order", "please cancel order 12"
+CANCEL = re.compile(r"(?:please |can you |i want to )?cancel (?:(?:my|the|this|that) )?(?:(?:last|latest) )?order"
+                    r"(?: ?(?:no\.? |number |#)?(?P<id>\d+))?(?: please)?[.!? ]*", re.I)
+EDITS = re.compile(r"\b(cancel|remove|change|add|swap|replace)\b", re.I)
+MAX_PRICE = re.compile(r"\b(?:under|below|within|less than|up ?to|max)\s*(?:rs\.?|₹|inr)?\s*(\d{2,5})(?!\d|\s*min)", re.I)
+MAX_ETA = re.compile(r"\b(?:in|within|under)\s+(\d{1,3})\s*min", re.I)
+
+
+def limits(message):
+    """The price and delivery time the user asked for, if any."""
+    found = {}
+    if price := MAX_PRICE.search(message):
+        found["max_price"] = int(price[1])
+    if eta := MAX_ETA.search(message):
+        found["max_eta"] = int(eta[1])
+    elif re.search(r"\bin half an hour\b", message, re.I):
+        found["max_eta"] = 30
+    return found
+
+
+async def cancel(mcp, chat, trace, user, order_id):
+    if not order_id:
+        active = [o for o in services.list_orders(user) if o["status"] in ("PLACED", "ACCEPTED")]
+        if not active:
+            return "You have no order that can still be cancelled."
+        if len(active) > 1:
+            return "Which one? Say: " + " or ".join(f"cancel order {o['order_id']}" for o in active)
+        order_id = active[0]["order_id"]
+    order, error = await call(mcp, trace, "cancel_order", {"order_id": int(order_id)})
+    return f"Order #{order['order_id']} is cancelled." if order else error
+
+
+async def undo(mcp, trace, user, before):
+    """Puts the cart back to the quantities it had before this turn."""
+    now_in_cart = {i["dish_id"]: i["quantity"] for i in services.view_cart(user)["items"]}
+    changes = {d: before.get(d, 0) - now_in_cart.get(d, 0) for d in {*before, *now_in_cart}}
+    for dish_id, delta in sorted(changes.items(), key=lambda c: c[1]):  # removals first
+        if delta:
+            await call(mcp, trace, "add_to_cart", {"dish_id": dish_id, "quantity": delta})
 
 
 def is_vague(message):
@@ -439,6 +484,8 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
     allowed = {t["function"]["name"] for t in tools}
 
     blocked, searched = None, []
+    wanted = limits(message)
+    before = {i["dish_id"]: i["quantity"] for i in cart["items"]}
     preview, changed, text = None, False, "Sorry, I could not finish that. Can you rephrase?"
     nudged = False
     for _ in range(MAX_STEPS):
@@ -463,6 +510,8 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
                 args = json.loads(c.function.arguments or "{}")
                 if c.function.name not in allowed:
                     raise ValueError("not available to you")
+                if c.function.name == "search_restaurants":
+                    args = {**args, **wanted}  # the user's limits, whatever the model sent
                 data, output = await call(mcp, trace, c.function.name, args)
             except ValueError as e:
                 data, output = None, f"Error: {e}"
@@ -479,6 +528,15 @@ async def agent_loop(mcp, user, chat, trace, usage, message, had_pending, extra)
     # Guarantee a preview after any cart change, even if the LLM forgot.
     if changed and not preview:
         preview, _ = await call(mcp, trace, "preview_order", {})
+    if preview and changed:  # check the cart itself before asking for "yes"
+        over = []
+        if preview["total"] > wanted.get("max_price", preview["total"]):
+            over.append(f"₹{preview['total']} is over your ₹{wanted['max_price']} limit")
+        if preview["eta_minutes"] > wanted.get("max_eta", preview["eta_minutes"]):
+            over.append(f"{preview['eta_minutes']} minutes is longer than {wanted['max_eta']}")
+        if over:
+            await undo(mcp, trace, user, before)
+            return f"I could not find a fit: {' and '.join(over)}. Nothing was added. Shall I relax the limit?"
     if preview:
         chat.pending = {"id": preview["confirmation_id"], "total": preview["total"], "asked_twice": False}
         reply = summary(preview, preview["total"])  # written by code, so numbers are exact
@@ -512,6 +570,9 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
     with SessionLocal() as db:
         chat = db.get(Chat, user.id) or Chat(user_id=user.id, messages=[], pending=None)
     mentioned = allergies.find(message)
+    if not mentioned and allergies.wants_meat(message):
+        allergies.forget_temporary_diet(user.id)
+        user = user_from_token(token)
     other, diet = allergies.find_other(message), allergies.find_diet(message)
     if diet:
         allergies.remember_diet(user.id, diet[0], diet[1])
@@ -592,7 +653,9 @@ async def run_turn(app, user, token: str, message: str, trace: list | None = Non
                 elif numbers:
                     chat.pending = None
                     reply = await add_picks(mcp, chat, trace, offered, numbers)
-                elif HISTORY.search(message):
+                elif (asked_cancel := CANCEL.fullmatch(message)) and not (chat.pending and NO.fullmatch(message)):
+                    reply = await cancel(mcp, chat, trace, user, asked_cancel["id"])
+                elif HISTORY.search(message) and not EDITS.search(message):
                     reply = order_history(user)
                 elif cuisine:
                     seen = {i for m in chat.messages for i in m.get("options", [])}

@@ -41,6 +41,9 @@ def load_user(user_id: int) -> User | None:
             db.expunge(user)
             user.allergens = sorted(set(user.allergens) | {a.allergen for a in extra})
             user.avoid = [a.word for a in avoid]
+            from app.allergies import WORDS  # here to avoid a circular import
+            for word in user.avoid:  # "curd" under Other allergies also means dairy
+                user.allergens = sorted(set(user.allergens) | set(WORDS.get(word, [])))
             said = db.get(ChatDiet, user.id)
             strictness = ["nonveg", "eggetarian", "veg", "jain"]
             if said and strictness.index(said.diet) > strictness.index(user.diet):

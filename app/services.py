@@ -158,6 +158,8 @@ def _cart(db, user):
     problems = [f"{d.name}: {why}" for c, d in rows
                 if (why := unsafe_reason(user, d))
                 and not (d.id in guests and guests[d.id].quantity >= c.quantity)]
+    if r and r.city != user.city:
+        problems.append(f"{r.name} does not deliver to {user.city}")
     if r and not is_open(r):
         problems.append(f"{r.name} is closed")
     return cart, problems
@@ -191,6 +193,8 @@ def add_to_cart(user, dish_id: str, quantity: int = 1):
                     raise ShopError(f"Not added. {dish.name} {why}")
                 if not is_open(db.get(Restaurant, dish.restaurant_id)):
                     raise ShopError("This restaurant is closed")
+                if db.get(Restaurant, dish.restaurant_id).city != user.city:
+                    raise ShopError(f"That restaurant does not deliver to {user.city}")
                 current, _ = _cart(db, user)
                 if current["restaurant_id"] not in (None, dish.restaurant_id):
                     raise ShopError("Cart has items from another restaurant. Remove them first")

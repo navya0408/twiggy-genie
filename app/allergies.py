@@ -9,8 +9,11 @@ WORDS = {"tree nut": ["tree_nut"], "peanut": ["peanut"], "nut": ["peanut", "tree
          "egg": ["egg"], "shellfish": ["shellfish"],
          "mungfali": ["peanut"], "doodh": ["dairy"], "anda": ["egg"],  # Hinglish
          "lactose": ["dairy"], "cheese": ["dairy"], "wheat": ["gluten"], "prawn": ["shellfish"],
-         "shrimp": ["shellfish"], "crab": ["shellfish"], "cashew": ["tree_nut"], "almond": ["tree_nut"]}
-TERM = rf"(?:{'|'.join(WORDS)})s?\b"
+         "shrimp": ["shellfish"], "crab": ["shellfish"], "cashew": ["tree_nut"], "almond": ["tree_nut"],
+         "groundnut": ["peanut"], "seafood": ["shellfish"], "lobster": ["shellfish"], "curd": ["dairy"],
+         "dahi": ["dairy"], "yogurt": ["dairy"], "yoghurt": ["dairy"], "butter": ["dairy"], "ghee": ["dairy"],
+         "maida": ["gluten"], "tofu": ["soy"], "soybean": ["soy"], "walnut": ["tree_nut"], "pistachio": ["tree_nut"]}
+TERM = rf"\b(?:{'|'.join(WORDS)})s?\b"
 TERMS = rf"{TERM}(?:(?:\s*,\s*|\s+(?:and|or|&)\s+){TERM})*"
 LASTING = re.compile(rf"(?:allerg(?:ic|y) to|intolerant to|(?:can'?t|cannot|can not|don'?t|do not) (?:eat|have|drink))"
                      rf"\s+(?:any\s+)?({TERMS})|({TERMS})\s+(?:allerg|intoleran)", re.I)
@@ -42,8 +45,24 @@ def find_other(message: str) -> set[str]:
     return {w for w in words if w not in WORDS and w not in ("the", "all", "any", "these", "this")}
 
 
+OTHERS = re.compile(r"\b(friend|mom|mum|dad|mother|father|brother|sister|wife|husband|guest|colleague|he|she|they)\b", re.I)
+MEAT = re.compile(r"(?<!no )(?<!without )\b(chicken|mutton|fish|prawns?|crab|egg|meat|non[- ]?veg(?:etarian)?)\b", re.I)
+
+
+def wants_meat(message: str) -> bool:
+    return bool(MEAT.search(message)) and not find_diet(message)
+
+
+def forget_temporary_diet(user_id: int):
+    with SessionLocal() as db:
+        db.query(ChatDiet).filter_by(user_id=user_id, temporary=True).delete()
+        db.commit()
+
+
 def find_diet(message: str):
     """(diet, temporary, extra allergens) or None."""
+    clauses = re.split(r"[,.;]|\bbut\b|\band i\b", message)
+    message = ". ".join(c for c in clauses if not OTHERS.search(c))
     own = OWN_DIET.search(message)
     match = own or ANY_DIET.search(message)
     if not match:
